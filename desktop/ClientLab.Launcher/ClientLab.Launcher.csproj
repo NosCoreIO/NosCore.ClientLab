@@ -69,4 +69,20 @@
       <AssemblyMetadata Include="SourceAssetsFingerprint" Value="$(_SourceAssetsFingerprint)" />
     </ItemGroup>
   </Target>
+  <!-- Finished builds are reused while the recompiler's code is unchanged; the assembly itself differs per commit. -->
+  <Target Name="RecompilerFingerprint" BeforeTargets="GetAssemblyAttributes">
+    <ItemGroup>
+      <_RecompilerSource Include="../../recomp/dotnet/ClientLab.Recompiler/**/*.cs;../../recomp/dotnet/ClientLab.Recompiler/*.csproj" Exclude="../../recomp/dotnet/ClientLab.Recompiler/obj/**;../../recomp/dotnet/ClientLab.Recompiler/bin/**" />
+    </ItemGroup>
+    <GetFileHash Files="@(_RecompilerSource)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_RecompilerSourceHash" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(IntermediateOutputPath)recompiler-sources.txt" Lines="@(_RecompilerSourceHash->'%(RecursiveDir)%(Filename)%(Extension) %(FileHash)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <GetFileHash Files="$(IntermediateOutputPath)recompiler-sources.txt" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="_RecompilerFingerprint" />
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyMetadata Include="RecompilerFingerprint" Value="$(_RecompilerFingerprint)" />
+    </ItemGroup>
+  </Target>
 </Project>
