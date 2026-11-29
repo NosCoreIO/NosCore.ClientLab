@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
@@ -21,10 +22,15 @@ public sealed class BuildStore(string dataDirectory)
 
     public string Root => Path.Combine(dataDirectory, "builds");
 
+    /// <summary>The recompiler's sources, hashed at build time; its assembly differs per commit even when they do not.</summary>
+    private static readonly string RecompilerFingerprint =
+        typeof(BuildStore).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(item => item.Key == "RecompilerFingerprint")?.Value
+        ?? typeof(NosCore.ClientLab.Recompiler.Program).Assembly.ManifestModule.ModuleVersionId.ToString();
+
     public static string Key(string executableSha256, string symbolsDirectory, string sourceRoot)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var recompiler = typeof(NosCore.ClientLab.Recompiler.Program).Assembly.ManifestModule.ModuleVersionId;
+        var recompiler = RecompilerFingerprint;
         hash.AppendData(Encoding.UTF8.GetBytes($"clientlab-build-v1\0{executableSha256}\0{NosCore.ClientLab.Recompiler.Program.RuntimeRevision}\0{recompiler}\0" +
             SourceFingerprints.GetOrAdd(Path.GetFullPath(sourceRoot), root => WasmCompiler.HostFingerprint(root, "build")) + "\0"));
         foreach (var file in Directory.GetFiles(symbolsDirectory, "*.txt").Order(StringComparer.Ordinal))
