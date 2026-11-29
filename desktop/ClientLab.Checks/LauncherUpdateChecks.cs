@@ -17,6 +17,9 @@ internal static class LauncherUpdateChecks
         Check(LauncherUpdate.CompareVersions("1.0.0-rc.10", "1.0.0-rc.2") > 0, "Numeric prerelease parts must compare numerically.");
         Check(LauncherUpdate.CompareVersions("0.2.3+abc", "0.2.3") == 0, "Build metadata must not affect order.");
         Check(LauncherUpdate.CompareVersions("garbage", "0.0.1") < 0, "An unparseable version must never look newer.");
+        // A local build never replaces itself, not even with the release of the same number.
+        Check(LauncherUpdate.SelfUpdates("0.3.0") && LauncherUpdate.SelfUpdates("0.3.0-rc.1") && !LauncherUpdate.SelfUpdates("0.3.0-local") &&
+              !LauncherUpdate.SelfUpdates("0.3.0-local.2") && !LauncherUpdate.SelfUpdates("garbage"), "Local builds are not told apart from releases.");
 
         // Manifest parsing rejects unsafe names and malformed checksums.
         var sha = new string('a', 64);
@@ -105,6 +108,13 @@ internal static class LauncherUpdateChecks
             }
             using (var dev = new LauncherUpdates(log.Add, bootstrapPath: "", runtime: "test-rid", currentVersion: "0.2.7", updatesDirectory: updates, handler: server))
                 Check(!dev.Enabled && await dev.CheckAsync(CancellationToken.None) is null, "A launcher without a bootstrap must not update itself.");
+            using (var local = new LauncherUpdates(log.Add, bootstrapPath: target, runtime: "test-rid", currentVersion: "0.2.8-local", updatesDirectory: updates, handler: server,
+                manifestUrl: "https://releases.invalid/release-manifest.json", assetBaseUrl: "https://releases.invalid/"))
+            {
+                var requests = server.AssetRequests;
+                Check(!local.Enabled && await local.CheckAsync(CancellationToken.None) is null && server.AssetRequests == requests,
+                    "A local build downloaded the release with its own number.");
+            }
             using (var offline = new LauncherUpdates(log.Add, bootstrapPath: target, runtime: "test-rid", currentVersion: "0.2.7",
                 updatesDirectory: Path.Combine(root, "offline"), handler: new FakeReleases(null, payload), manifestUrl: "https://releases.invalid/release-manifest.json"))
                 Check(await offline.CheckAsync(CancellationToken.None) is null && log.Any(line => line.StartsWith("Launcher update check skipped", StringComparison.Ordinal)),

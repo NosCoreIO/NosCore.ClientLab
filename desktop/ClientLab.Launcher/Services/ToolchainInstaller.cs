@@ -3,9 +3,11 @@ using System.Security.Cryptography;
 
 namespace NosCore.ClientLab.Launcher.Services;
 
-internal static class ToolchainInstaller
+public static class ToolchainInstaller
 {
     public const string EmsdkVersion = "4.0.19";
+    /// <summary>Written once the emsdk scripts are completely unpacked.</summary>
+    public const string CompleteMarker = ".clientlab-complete";
 
     public static async Task<Dictionary<string, string>> InstallAsync(string directory, LauncherCoordinator app, CancellationToken token)
     {
@@ -16,12 +18,13 @@ internal static class ToolchainInstaller
         var python = await PythonBootstrap.EnsureAsync(directory, text => app.Status("tools", text));
         token.ThrowIfCancellationRequested();
         var sdk = Path.Combine(tools, "emsdk-" + EmsdkVersion);
-        if (!Directory.Exists(sdk))
+        if (!File.Exists(Path.Combine(sdk, CompleteMarker)))
         {
             app.Status("tools", "Installing the WebAssembly compiler…");
             var archive = Path.Combine(tools, "emsdk.zip");
             await DownloadAsync(http, $"https://github.com/emscripten-core/emsdk/archive/refs/tags/{EmsdkVersion}.zip", archive, null, app, token);
-            await ExtractAsync(archive, tools, token);
+            await InstallScriptsAsync(archive, tools, sdk, token);
+            File.Delete(archive);
         }
         var environment = new Dictionary<string, string> { ["EMSDK_PYTHON"] = python };
         app.Status("tools", "Preparing the WebAssembly compiler…");
@@ -62,6 +65,26 @@ internal static class ToolchainInstaller
                 throw new InvalidDataException("The downloaded tool checksum did not match.");
         }
         File.Move(path + ".part", path, overwrite: true);
+    }
+
+    /// <summary>The emsdk scripts (the archive holds one <c>emsdk-&lt;version&gt;</c> folder). A new install unpacks beside the
+    /// final folder and moves into place; a folder without the marker (unpacked before the marker existed, or interrupted)
+    /// is unpacked over again, keeping the compilers <c>emsdk install</c> already downloaded into it.</summary>
+    public static async Task InstallScriptsAsync(string archive, string tools, string sdk, CancellationToken token)
+    {
+        if (Directory.Exists(sdk)) await ExtractAsync(archive, tools, token);
+        else
+        {
+            var staging = Path.Combine(tools, ".emsdk-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                await ExtractAsync(archive, staging, token);
+                Directory.Move(Path.Combine(staging, Path.GetFileName(sdk)), sdk);
+            }
+            finally { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); }
+        }
+        if (!File.Exists(Path.Combine(sdk, "emsdk.py"))) throw new InvalidDataException("The WebAssembly compiler package is incomplete.");
+        await File.WriteAllTextAsync(Path.Combine(sdk, CompleteMarker), EmsdkVersion, token);
     }
 
     private static async Task ExtractAsync(string archive, string directory, CancellationToken token)

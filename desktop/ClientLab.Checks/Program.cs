@@ -11,6 +11,12 @@ if (args is ["--child", var pidFile])
     return;
 }
 
+if (args is ["--fake-emcc", .. var emccArguments])
+{
+    FakeEmcc.Run(emccArguments);
+    return;
+}
+
 static void Check(bool value, string message)
 {
     if (!value) throw new Exception(message);

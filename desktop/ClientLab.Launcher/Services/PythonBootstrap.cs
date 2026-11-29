@@ -46,6 +46,7 @@ internal static class PythonBootstrap
         await using (var gzip = new GZipStream(file, CompressionMode.Decompress))
             await TarFile.ExtractToDirectoryAsync(gzip, tools, overwriteFiles: false);
         if (!File.Exists(python)) throw new InvalidOperationException("The Python package did not contain the expected executable.");
+        DiskCleanup.TryRemoveFile(archive);
         return python;
     }
 }

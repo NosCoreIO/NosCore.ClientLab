@@ -45,6 +45,7 @@ internal static class Program
             RunBrowserAsync(args).GetAwaiter().GetResult();
             return 0;
         }
+        if (!args.Contains("--game-url") && Services.SingleInstance.Acquire(DataDirectory) is null) return 0;
         var exitCode = 1;
         try { exitCode = BuildAvaloniaApp().StartWithClassicDesktopLifetime(args); }
         finally

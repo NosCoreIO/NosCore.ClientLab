@@ -33,7 +33,7 @@ public sealed class LauncherUpdates : IDisposable
     }
 
     public bool Enabled => !string.IsNullOrEmpty(BootstrapPath) && File.Exists(BootstrapPath) && Runtime.Length > 0 &&
-        LauncherUpdate.TryParseVersion(CurrentVersion, out _);
+        LauncherUpdate.SelfUpdates(CurrentVersion);
 
     /// <summary>Checks now, then every few hours, never throwing: network failures only reach the Activity log.</summary>
     public void StartBackground()
