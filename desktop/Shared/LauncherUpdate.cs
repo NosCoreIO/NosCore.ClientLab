@@ -65,6 +65,11 @@ public static class LauncherUpdate
         return true;
     }
 
+    /// <summary>Whether a launcher replaces itself with published releases. A local build (a <c>-local</c> prerelease)
+    /// never does: a release with the same number would otherwise count as newer and silently replace it.</summary>
+    public static bool SelfUpdates(string version) =>
+        TryParseVersion(version, out var parsed) && !parsed.Pre.Split('.').Any(part => part.StartsWith("local", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>Semantic-version order; a prerelease sorts before its release. Unparseable versions sort first.</summary>
     public static int CompareVersions(string left, string right)
     {

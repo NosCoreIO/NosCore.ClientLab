@@ -22,6 +22,16 @@
   <ItemGroup Condition="'$(LauncherPayload)' != ''">
     <EmbeddedResource Include="$(LauncherPayload)" LogicalName="LauncherPayload.tar.br" />
   </ItemGroup>
+  <!-- The payload's SHA-256 names the folder it unpacks to: computed once here instead of on every start. -->
+  <Target Name="LauncherPayloadDigest" BeforeTargets="BeforeBuild" Condition="'$(LauncherPayload)' != ''">
+    <GetFileHash Files="$(LauncherPayload)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="_LauncherPayloadSha256" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(IntermediateOutputPath)LauncherPayload.sha256" Lines="$(_LauncherPayloadSha256)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(IntermediateOutputPath)LauncherPayload.sha256" LogicalName="LauncherPayload.sha256" />
+    </ItemGroup>
+  </Target>
   <Target Name="RequirePayload" BeforeTargets="PrepareForPublish" Condition="'$(LauncherPayload)' == ''">
     <Error Text="Use desktop/publish.ps1 to provide the launcher payload." />
   </Target>
