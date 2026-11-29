@@ -52,9 +52,9 @@ public sealed class GameWindow : Window
     private async Task CloseCoreAsync()
     {
         statsTimer.Stop();
-        browser.Dispose(); Content = null;
+        var closed = browser.CloseAsync(TimeSpan.FromSeconds(5)); Content = null;
         try { await closeRuntime(); }
-        finally { allowClose = true; Close(); }
+        finally { await closed; allowClose = true; Close(); }
     }
 
     private async Task<bool> RequestGameExitAsync()
