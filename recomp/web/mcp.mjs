@@ -8,7 +8,8 @@
 //        --guard guard.json    keeps the guard settings across restarts (default: next to --log)
 // Register it with an MCP client, for example: claude mcp add clientlab -- node /path/to/recomp/web/mcp.mjs
 import { createRequire } from 'node:module';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const require = createRequire(import.meta.url);
@@ -27,7 +28,7 @@ const defaults = { url: arg('--url', 'http://127.0.0.1:8090/'), params: arg('--p
   slot: (arg('--slot', process.env.CLIENTLAB_SLOT || '') || null)?.split(',').map(Number) };
 defaults.guard = arg('--guard', process.env.CLIENTLAB_GUARD || (defaults.log ? `${defaults.log}.guard.json` : ''));
 // Reads (state, screenshots, memory) are left out of the action log.
-const QUIET = new Set(['client_state', 'skills', 'inventory', 'map_grid', 'dialogs', 'screenshot', 'client_log', 'read_memory',
+const QUIET = new Set(['client_state', 'skills', 'inventory', 'map_grid', 'dialogs', 'screenshot', 'before_after', 'client_log', 'read_memory',
   'find_signature', 'client_api', 'packets', 'wait_for', 'portals']);
 function logAction(name, args, content, error) {
   if (!defaults.log || QUIET.has(name)) return;
@@ -304,12 +305,51 @@ async function click([x, y], { button = 'left', double = false, layout: scaled =
   }
 }
 
-async function screenshot() {
+function writePng(file, png) {
+  const path = resolve(file);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, png);
+  return path;
+}
+
+async function screenshot({ save } = {}) {
   await ensurePage();
   const o = await canvasOrigin();
   const png = await page.screenshot({ clip: { x: o.x, y: o.y, width: o.width, height: o.height } });
+  const saved = save ? `, saved to ${writePng(save, png)}` : '';
   return [{ type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
-    json(`${o.shot.width}x${o.shot.height}: click and enter_world's slot take these pixel coordinates`)];
+    json(`${o.shot.width}x${o.shot.height}: click and enter_world's slot take these pixel coordinates${saved}`)];
+}
+
+// Two saved screenshots side by side under their captions, drawn by a throwaway headless page so the game page and
+// an attached app are left alone.
+async function beforeAfter({ before, after, out, labels = ['Before', 'After'] }) {
+  const images = [before, after].map((file) => {
+    if (!existsSync(file)) throw new Error(`no screenshot at ${file}`);
+    return `data:image/png;base64,${readFileSync(file).toString('base64')}`;
+  });
+  const composer = await chromium.launch({ headless: true });
+  try {
+    const sheet = await composer.newPage();
+    const png = Buffer.from(await sheet.evaluate(async ({ images, labels }) => {
+      const loaded = await Promise.all(images.map((src) => new Promise((ok, fail) => {
+        const img = new Image(); img.onload = () => ok(img); img.onerror = () => fail(new Error('not a PNG')); img.src = src;
+      })));
+      const gap = 16, caption = 40;
+      const canvas = document.createElement('canvas');
+      canvas.width = loaded[0].width + loaded[1].width + gap;
+      canvas.height = Math.max(loaded[0].height, loaded[1].height) + caption;
+      const g = canvas.getContext('2d');
+      g.fillStyle = '#ffffff'; g.fillRect(0, 0, canvas.width, canvas.height);
+      g.fillStyle = '#000000'; g.font = 'bold 24px sans-serif'; g.textBaseline = 'middle';
+      let x = 0;
+      loaded.forEach((img, i) => { g.fillText(labels[i], x + 8, caption / 2); g.drawImage(img, x, caption); x += img.width + gap; });
+      return atob(canvas.toDataURL('image/png').split(',')[1]).split('').map((c) => c.charCodeAt(0));
+    }, { images, labels }));
+    return [{ type: 'image', data: png.toString('base64'), mimeType: 'image/png' }, json(`saved to ${writePng(out, png)}`)];
+  } finally {
+    await composer.close();
+  }
 }
 
 async function enterWorld({ slot = defaults.slot } = {}) {
@@ -769,7 +809,12 @@ const TOOLS = [
     run: (a) => control({ op: 'pet_move', x: a.x, y: a.y, pet: a.pet }).then(json) },
   { name: 'rest', description: 'Sit down or stand up; returns once the server has confirmed it.', inputSchema: obj({ timeout: { type: 'number', description: 'Seconds' } }),
     run: (a) => rest(a).then(json) },
-  { name: 'screenshot', description: 'The game screen, with its size in pixels; click takes the same pixel coordinates.', inputSchema: obj(), run: () => screenshot() },
+  { name: 'screenshot', description: 'The game screen, with its size in pixels; click takes the same pixel coordinates. save also writes the PNG to that file.',
+    inputSchema: obj({ save: { type: 'string', description: 'PNG file to write (folders are created)' } }), run: (a) => screenshot(a) },
+  { name: 'before_after', description: 'Put two saved screenshots side by side under captions (Before and After by default) and write the PNG to out, for a pull request.',
+    inputSchema: obj({ before: { type: 'string' }, after: { type: 'string' }, out: { type: 'string' },
+      labels: { type: 'array', items: { type: 'string' }, description: 'The two captions' } }, ['before', 'after', 'out']),
+    run: (a) => beforeAfter(a) },
   { name: 'click', description: 'Click the game screen at [x,y] in screenshot pixels, for windows and dialogues.',
     inputSchema: obj({ x: { type: 'integer' }, y: { type: 'integer' }, button: { type: 'string', enum: ['left', 'right'] }, double: { type: 'boolean' } }, ['x', 'y']),
     run: (a) => click([a.x, a.y], a).then(() => json('clicked')) },

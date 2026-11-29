@@ -29,6 +29,11 @@ internal static class Program
             AttachParentConsole();
             return Services.CompileCommand.RunAsync(args, DataDirectory).GetAwaiter().GetResult();
         }
+        if (args.FirstOrDefault() == "--prepare")
+        {
+            AttachParentConsole();
+            return Services.PrepareCommand.RunAsync(DataDirectory).GetAwaiter().GetResult();
+        }
         if (args.FirstOrDefault() == "--build-host")
         {
             AttachParentConsole();
