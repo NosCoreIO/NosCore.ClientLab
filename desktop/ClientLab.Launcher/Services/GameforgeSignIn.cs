@@ -13,7 +13,7 @@ public sealed class GameforgeSignIn : IDisposable
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(40) };
     private readonly GameforgeAuthentication auth;
     private readonly IGameforgeIdentity identity;
-    private readonly string userAgent;
+    private string UserAgent => identity.UserAgent;
     private string? flowId;
     private string? sessionId;
     private string? captchaVersion;
@@ -34,18 +34,18 @@ public sealed class GameforgeSignIn : IDisposable
         var file = settings["identity_file"]?.GetValue<string>() ?? "";
         if (provider is null && file.Length == 0) throw new InvalidOperationException("A registered Gameforge installation ID is required to sign in.");
         identity = provider ?? new GameforgeIdentity(file, settings["installation_id"]?.GetValue<string>());
-        userAgent = identity.UserAgent;
-        auth = new GameforgeAuthentication(settings, handler, identity);
+        // Kept for every later launch, as long as Gameforge accepts its token.
+        auth = new GameforgeAuthentication(settings, handler, identity) { RetainSessions = true };
     }
 
     public Task SignInAsync(string email, string password) => StepAsync(async () =>
-        await ApplyAsync(await auth.LoginAsync(new JsonObject { ["email"] = email.Trim(), ["password"] = password, ["blackbox"] = await BlackboxAsync() }, userAgent)));
+        await ApplyAsync(await auth.LoginAsync(new JsonObject { ["email"] = email.Trim(), ["password"] = password, ["blackbox"] = await BlackboxAsync() }, UserAgent)));
 
     /// <summary>The token behind the current sign-in, to keep for the next launcher start.</summary>
     public string? SessionToken => sessionId is null ? null : auth.TokenOf(sessionId);
 
     /// <summary>Signs in with a token kept from an earlier sign-in; throws SessionExpiredException once Gameforge refuses it.</summary>
-    public Task ResumeAsync(string token) => StepAsync(async () => await ApplyAsync(await auth.ResumeAsync(token, userAgent)));
+    public Task ResumeAsync(string token) => StepAsync(async () => await ApplyAsync(await auth.ResumeAsync(token, UserAgent)));
 
     public Task SubmitOtpAsync(string code) => StepAsync(async () =>
         await ApplyAsync(await auth.ChallengeAsync(new JsonObject { ["flowId"] = flowId, ["otpCode"] = code.Trim(), ["blackbox"] = await BlackboxAsync() })));
@@ -60,7 +60,7 @@ public sealed class GameforgeSignIn : IDisposable
 
     public Task ChooseAccountAsync(string accountId) => StepAsync(async () =>
     {
-        var result = await auth.LaunchAsync(new JsonObject { ["sessionId"] = sessionId, ["accountId"] = accountId }, userAgent, retainSession: true);
+        var result = await auth.LaunchAsync(new JsonObject { ["sessionId"] = sessionId, ["accountId"] = accountId }, UserAgent, retainSession: true);
         LaunchCode = result["code"]?.GetValue<string>() ?? throw new InvalidOperationException("Gameforge did not return a launch code for this identity.");
         InstallationId = result["installationId"]?.GetValue<string>();
         Stage = SignInStage.Ready;
@@ -80,6 +80,8 @@ public sealed class GameforgeSignIn : IDisposable
             // Gameforge's response body is the only clue to why a request was refused; keep it visible.
             var detail = error.Body?.ToJsonString() is { Length: > 2 } body ? " " + body[..Math.Min(400, body.Length)] : "";
             var request = error.RequestId is { Length: > 0 } id ? $" Request {id}." : "";
+            if (GameforgeAuthentication.RefusesCredentials(error))
+                throw new CredentialsRefusedException($"Gameforge refused this email and password (HTTP {error.Status}).{request}", error);
             // Gameforge refuses launch codes to an account that has never been started from its own client.
             var hint = ((error.Body as JsonObject)?["error"] as JsonObject)?["message"]?.ToString() == "Not allowed to create code"
                 ? " Launch NosTale once from the official Gameforge Client with this account, then try again."
@@ -123,4 +125,6 @@ public sealed class GameforgeSignIn : IDisposable
     }
 
     public void Dispose() { http.Dispose(); auth.Dispose(); }
+
+    public sealed class CredentialsRefusedException(string message, Exception inner) : InvalidOperationException(message, inner);
 }

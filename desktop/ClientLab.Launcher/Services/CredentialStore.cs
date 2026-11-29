@@ -7,11 +7,15 @@ using System.Text.Json;
 
 namespace NosCore.ClientLab.Launcher.Services;
 
-public sealed record SavedCredentials(string Email, string Password);
+/// <param name="Refused">Gameforge refused this password when the launcher used it on its own; it is not tried again
+/// until the player signs in with it.</param>
+public sealed record SavedCredentials(string Email, string Password, bool Refused = false);
 
 /// <summary>A Gameforge session token and the game account it last launched, kept like the official client keeps its
 /// sign-in so a restart does not ask for the password again.</summary>
-public sealed record SavedSession(string Token, string AccountId);
+/// <param name="UserAgent">The identity browser's user agent the token was used with, so it can be resumed before that
+/// browser has started.</param>
+public sealed record SavedSession(string Token, string AccountId, string? UserAgent = null);
 
 /// <summary>A remembered Gameforge login. Its credentials and session live in their own vault entries named by
 /// <see cref="Key"/>; the empty key is the single login kept before several could be remembered.</summary>
