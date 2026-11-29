@@ -24,13 +24,13 @@ internal static class Program
             {
                 LauncherUpdate.CleanupOld(self);
                 // A launcher downloaded earlier is applied before anything starts, so the player always runs the newest.
-                if (Environment.GetEnvironmentVariable("CLIENTLAB_UPDATED") != "1" && TryApplyUpdate(cache, self, version, runtime))
+                if (Environment.GetEnvironmentVariable("CLIENTLAB_UPDATED") != "1" && LauncherUpdate.SelfUpdates(version) && TryApplyUpdate(cache, self, version, runtime))
                     return await RunAsync(self, args, new() { ["CLIENTLAB_UPDATED"] = "1" });
                 running = await HoldExecutableAsync(cache, self);
             }
             using var payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("LauncherPayload.tar.br")
                 ?? throw new InvalidDataException("The launcher payload is missing. Download a complete release.");
-            var digest = Convert.ToHexStringLower(await SHA256.HashDataAsync(payload));
+            var digest = EmbeddedDigest() ?? Convert.ToHexStringLower(await SHA256.HashDataAsync(payload));
             payload.Position = 0;
             var folder = Path.Combine(cache, digest);
             Directory.CreateDirectory(cache);
@@ -52,7 +52,7 @@ internal static class Program
                 // Reopen even when the swap is impossible (read-only install, or another instance still running it): the
                 // player asked for a restart, not an exit.
                 running?.Dispose(); running = null;
-                TryApplyUpdate(cache, self, version, runtime);
+                if (LauncherUpdate.SelfUpdates(version)) TryApplyUpdate(cache, self, version, runtime);
                 StartDetached(self, args);
                 return 0;
             }
@@ -90,6 +90,16 @@ internal static class Program
             await Task.Delay(200);
         }
         return null;
+    }
+
+    /// <summary>The payload's SHA-256, computed when the bootstrap was published, so starting does not read the
+    /// whole payload to name its folder. Builds without it hash the payload as before.</summary>
+    private static string? EmbeddedDigest()
+    {
+        using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("LauncherPayload.sha256");
+        if (stream is null) return null;
+        var text = new StreamReader(stream).ReadToEnd().Trim().ToLowerInvariant();
+        return text.Length == 64 && text.All(Uri.IsHexDigit) ? text : null;
     }
 
     private static string OwnVersion()
@@ -178,10 +188,25 @@ internal static class Program
                 .ToArray();
             foreach (var folder in stale)
             {
-                try { Directory.Delete(folder, recursive: true); File.Delete(folder + ".lock"); }
+                try { Directory.Delete(folder, recursive: true); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             }
+            // Every release ever started left a lock beside its folder; one without its folder only names a removed release.
+            foreach (var file in Directory.EnumerateFiles(cache, "*.lock"))
+            {
+                var folder = file[..^".lock".Length];
+                if (System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(folder), "^[0-9a-f]{64}$") && !Directory.Exists(folder) &&
+                    !string.Equals(Path.GetFullPath(folder), Path.GetFullPath(current), StringComparison.OrdinalIgnoreCase))
+                    TryRemoveLock(file);
+            }
         }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>The exclusive open fails while a starting launcher holds the lock; otherwise the file goes with the handle.</summary>
+    private static void TryRemoveLock(string path)
+    {
+        try { using var held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
@@ -220,7 +245,9 @@ internal static class Program
             var executable = Path.Combine(temporary, OperatingSystem.IsWindows() ? "ClientLab.exe" : "ClientLab");
             if (!File.Exists(executable)) throw new InvalidDataException("The launcher archive is incomplete.");
             await File.WriteAllTextAsync(Path.Combine(temporary, ".complete"), "1");
-            // A failed extraction never replaces a completed payload. Each release has a different digest.
+            // A failed extraction never replaces a completed payload. Each release has a different digest. A folder
+            // without its marker (an interrupted move, a partial removal) is not one: it would block every start.
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
             Directory.Move(temporary, folder);
         }
         finally
