@@ -26,12 +26,17 @@ public sealed class LauncherCoordinator : IAsyncDisposable
     private bool working, quiet, unattended;
     private readonly Dictionary<string, (long Length, DateTime Modified, string Sha256, string Md5)> hashes = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource stopping = new();
+    private readonly LauncherLog logFile;
     /// <summary>How often an open launcher looks for a new client or a newly published analysis for it.</summary>
     public TimeSpan UpdateInterval { get; init; } = TimeSpan.FromMinutes(20);
     /// <summary>Shorter while a new client waits for its analysis, which the repository publishes within hours.</summary>
     public TimeSpan AnalysisRetryInterval { get; init; } = TimeSpan.FromMinutes(5);
     public string? GameUrl { get; private set; }
     public string DataDirectory => directory;
+    public string LogDirectory => logFile.Directory;
+    /// <summary>Why the running game has no packet logger although the setting is on, for the launcher to show.</summary>
+    public string? LaunchWarning { get; private set; }
+    public bool PacketLoggingActive { get; private set; }
     // The launcher recompiles with the committed per-build symbols plus the recompiler's own relocation and
     // call-graph discovery, so only the WebAssembly compiler is needed on this machine; Ghidra stays a dev tool.
     private static readonly string[] ToolKeys = ["emcc"];
@@ -42,6 +47,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         http.Timeout = TimeSpan.FromMinutes(5);
         root = sourceRoot; directory = dataDirectory;
         Directory.CreateDirectory(directory);
+        logFile = new LauncherLog(directory);
         settings = ReadJson("settings.json") ?? new JsonObject();
         foreach (var key in new[] { "import_dir", "identity_file", "installation_id", "python", "ghidra", "java", "emcc" })
             if (!settings.ContainsKey(key)) settings[key] = "";
@@ -70,19 +76,14 @@ public sealed class LauncherCoordinator : IAsyncDisposable
 
     private JsonObject? ReadJson(string name) => File.Exists(Path.Combine(directory, name)) ? JsonNode.Parse(File.ReadAllText(Path.Combine(directory, name)))?.AsObject() : null;
 
-    // The game picks its resolution from its own settings; the window opens at the last one it reported.
-    public (int Width, int Height)? LastGameResolution()
+    // The game picks its resolution from its own settings; the window opens at the last one it reported, where it was.
+    public JsonObject? LastGameWindow()
     {
-        try
-        {
-            var saved = ReadJson("game-window.json");
-            return saved?["width"]?.GetValue<int>() is int w and >= 320 && saved["height"]?.GetValue<int>() is int h and >= 240 ? (w, h) : null;
-        }
+        try { return ReadJson("game-window.json"); }
         catch (Exception) { return null; }
     }
 
-    public void RememberGameResolution(int width, int height) =>
-        SaveJson(Path.Combine(directory, "game-window.json"), new JsonObject { ["width"] = width, ["height"] = height });
+    public void RememberGameWindow(JsonObject value) => SaveJson(Path.Combine(directory, "game-window.json"), value);
     private string Setting(string key) => (taskSettings.Value ?? settings)[key]?.GetValue<string>() ?? "";
     private void SaveJson(string path, JsonNode value)
     {
@@ -107,13 +108,19 @@ public sealed class LauncherCoordinator : IAsyncDisposable
 
     public void Log(string text)
     {
-        lock (gate)
-        {
-            var logs = state["logs"]!.AsArray(); logs.Add(text);
-            while (logs.Count > 500) logs.RemoveAt(0);
-        }
+        logFile.Write(text);
+        // The game's frame-time breakdown arrives every few seconds; it stays in the log file so it cannot push the
+        // lines that explain a failure out of the Activity page.
+        if (!IsProfileLine(text))
+            lock (gate)
+            {
+                var logs = state["logs"]!.AsArray(); logs.Add(text);
+                while (logs.Count > 500) logs.RemoveAt(0);
+            }
         Logged?.Invoke(text);
     }
+
+    public static bool IsProfileLine(string text) => text.StartsWith("Game: profile:", StringComparison.Ordinal);
     public void Status(string stage, string message, double progress = 0)
     { lock (gate) { if (quiet) return; state["stage"] = stage; state["message"] = message; state["progress"] = progress; } }
     public void Progress(double progress) { lock (gate) if (!quiet) state["progress"] = progress; }
@@ -192,12 +199,12 @@ public sealed class LauncherCoordinator : IAsyncDisposable
                     Log("Background update check failed: " + error.Message);
                     Status("ready", "Ready to play. ClientLab will check for game updates again shortly.", 1);
                 }
-                catch (OperationCanceledException) { Status("idle", "Task cancelled. Your previous build is still available."); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { Status("idle", "Task cancelled. Your previous build is still available."); }
                 catch (Exception error)
                 {
                     Log(error.Message);
-                    lock (gate) { state["error"] = error.Message; quiet = false; }
-                    Status("error", "This step needs attention.");
+                    lock (gate) { state["error"] = PlainError(error); quiet = false; }
+                    Status("error", "Something went wrong.");
                 }
                 finally
                 {
@@ -207,6 +214,14 @@ public sealed class LauncherCoordinator : IAsyncDisposable
             }, CancellationToken.None);
         }
     }
+
+    /// <summary>What the player reads when a task fails; the exact error is already in the Activity log.</summary>
+    public static string PlainError(Exception error) => error switch
+    {
+        HttpRequestException => "ClientLab could not reach the game servers. Check your internet connection, then choose Retry.",
+        OperationCanceledException or TimeoutException => "The game servers took too long to answer. Check your internet connection, then choose Retry.",
+        _ => error.Message,
+    };
 
     private bool Unattended { get { lock (gate) return unattended; } }
 
@@ -334,7 +349,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
     private async Task DownloadAnalysisAsync(string buildId, string target, CancellationToken token)
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(buildId, "^[0-9a-f]{32}$")) return;
-        Status("analysing", "Fetching the analysis for this client version…");
+        Status("analysing", "Getting what ClientLab needs for this game version…");
         var staging = target + ".download";
         try
         {
@@ -515,7 +530,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         var pinned = Path.Combine(version, "compiled-client.exe");
         if (await HashCopyAsync(executable, pinned, token) != (digest, buildId!)) throw new InvalidDataException("The client executable changed while it was being prepared.");
         var image = new NosCore.ClientLab.Recompiler.ExecutableImage(pinned);
-        Status("analysing", "Preparing the client…");
+        Status("analysing", "Preparing NosTale for this computer…");
         // Seeds come from the symbols committed for this exact build; the recompiler adds the rest through its own
         // relocation and call-graph discovery. No Ghidra/Java analysis runs here (that stays a dev-only pipeline).
         var seedAddresses = new List<string> { image.EntryPoint.ToString("x8") };
@@ -535,7 +550,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         Log("Using full Ghidra function ranges for this exact client build.");
         var seeds = Path.Combine(version, "seeds.txt");
         await File.WriteAllTextAsync(seeds, string.Join('\n', seedAddresses.Distinct()) + "\n", token);
-        var generated = Path.Combine(version, "generated"); Status("translating", "Translating the client with the C# recompiler…");
+        var generated = Path.Combine(version, "generated"); Status("translating", "Preparing NosTale for this computer…");
         var recompilerArguments = new List<string>();
         if (string.Equals(Path.GetFileNameWithoutExtension(Environment.ProcessPath), "dotnet", StringComparison.OrdinalIgnoreCase))
             recompilerArguments.Add(Path.Combine(AppContext.BaseDirectory, "ClientLab.dll"));
@@ -545,7 +560,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         if (report["imageSha256"]!.GetValue<string>() != digest) throw new InvalidDataException("Recompiler image hash does not match the selected client.");
         var unsupported = report["unsupported"]!.AsArray().Count;
         if (unsupported > 0) Log($"Compatibility notice: {unsupported} unimplemented instruction sites; this build is experimental.");
-        Status("compiling", "Compiling the game runtime…");
+        Status("compiling", "Building NosTale for this computer…");
         var build = Path.Combine(version, "wasm/web");
         var caches = await WasmCompiler.BuildAsync(root, generated, build, CompilerSetting(Setting("compiler")),
             async ct => { await EnsureToolsAsync(ct); return Setting("emcc"); }, this, token,
@@ -664,13 +679,23 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         {
             if ((await ExecutableHashesAsync(active["executable"]!.GetValue<string>(), default)).Sha256 != active["executable_sha256"]!.GetValue<string>())
                 throw new InvalidDataException("The client executable changed. Prepare a matching runtime before playing.");
-            if (Setting("packet_logger") == "true")
+            LaunchWarning = null;
+            var sessionSettings = settings;
+            PacketLoggingActive = Setting("packet_logger") == "true";
+            if (PacketLoggingActive)
             {
                 var sites = NosCore.ClientLab.Recompiler.PacketHooks.Find(new NosCore.ClientLab.Recompiler.ExecutableImage(active["executable"]!.GetValue<string>()));
-                if (sites.Count != 3) throw new InvalidOperationException("This client does not match all packet logger hooks. Disable packet logging to play, or update its analysis.");
-                Log("DeveloperTools packet hooks: " + string.Join(", ", sites.Select(site => $"{site.Value}@{site.Key:x8}")));
+                if (sites.Count == 3) Log("DeveloperTools packet hooks: " + string.Join(", ", sites.Select(site => $"{site.Value}@{site.Key:x8}")));
+                else
+                {
+                    PacketLoggingActive = false;
+                    sessionSettings = settings.DeepClone().AsObject();
+                    sessionSettings["packet_logger"] = "false";
+                    LaunchWarning = "The packet logger does not support this game version, so it is off for this session. The game starts normally.";
+                    Log($"Packet logger disabled for this session: the client matched {sites.Count} of 3 packet hooks.");
+                }
             }
-            game = await GameHost.StartAsync(root, active, settings, Log, new GameSettingsStore(directory));
+            game = await GameHost.StartAsync(root, active, sessionSettings, Log, new GameSettingsStore(directory));
             if (launchCode is { Length: > 0 })
             {
                 // Signed in natively: hand the game the launch code through the page URL; no browser login needed.
@@ -678,8 +703,8 @@ public sealed class LauncherCoordinator : IAsyncDisposable
                 if (launchInstallationId is { Length: > 0 }) GameUrl += "&NC_INSTALLATION_ID=" + Uri.EscapeDataString(launchInstallationId);
             }
             else GameUrl = game.Url + (Setting("provider") == "gameforge" ? "?login=gameforge" : "");
-            if (Setting("packet_logger") == "true") GameUrl += (GameUrl.Contains('?') ? "&" : "?") + "PORT_PACKET_LOG=1";
-            if (Setting("packet_logger") == "true" && Setting("packet_plugin").Length > 0) GameUrl += "&PORT_PLUGIN=1";
+            if (PacketLoggingActive) GameUrl += (GameUrl.Contains('?') ? "&" : "?") + "PORT_PACKET_LOG=1";
+            if (PacketLoggingActive && Setting("packet_plugin").Length > 0) GameUrl += "&PORT_PLUGIN=1";
             lock (gate) state["running"] = true;
             return GameUrl;
         }
@@ -687,7 +712,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
     }
 
     public string GameforgeInstallationId { get { using var auth = new GameforgeAuthentication(settings); return auth.InstallationId; } }
-    public GameforgeSignIn CreateSignIn(IGameforgeIdentity? identity = null) => new(settings, identity);
+    public GameforgeSignIn CreateSignIn(IGameforgeIdentity? identity = null) => new(settings, identity) { Log = Log };
     public GameforgeBrowserIdentity CreateBrowserIdentity() => new(GameforgeInstallationId, directory, Setting("identity_file"));
 
     public void UseLaunchCode(string code, string? installationId)
@@ -713,6 +738,6 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         Cancel();
         if (job is not null) try { await job.WaitAsync(TimeSpan.FromSeconds(8)); } catch (TimeoutException) { }
         if (cleanup is not null) try { await cleanup.WaitAsync(TimeSpan.FromSeconds(8)); } catch (TimeoutException) { }
-        await CloseGameAsync(); http.Dispose(); cancellation?.Dispose();
+        await CloseGameAsync(); http.Dispose(); cancellation?.Dispose(); logFile.Dispose();
     }
 }

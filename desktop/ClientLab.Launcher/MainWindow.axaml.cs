@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        FitToScreen();
         DataContext = model;
         CaptchaDropTarget.AddHandler(DragDrop.DragOverEvent, CaptchaDragOver);
         CaptchaDropTarget.AddHandler(DragDrop.DropEvent, CaptchaDrop);
@@ -74,14 +75,23 @@ public partial class MainWindow : Window
         };
     }
 
+    // The working area includes the title bar and borders, so they are left room on small or highly scaled screens.
+    private void FitToScreen()
+    {
+        if (Screens.Primary is not { } screen) return;
+        var width = screen.WorkingArea.Width / screen.Scaling - 16;
+        var height = screen.WorkingArea.Height / screen.Scaling - 40;
+        MinWidth = Math.Min(MinWidth, width); MinHeight = Math.Min(MinHeight, height);
+        Width = Math.Min(Width, width); Height = Math.Min(Height, height);
+    }
+
     /// <summary>Waits for Chromium (downloaded once, BrowserRuntime) and starts it, showing the download meanwhile.</summary>
     private async Task EnsureBrowserAsync()
     {
         if (browserInitialized) return;
         if (!BrowserRuntime.IsReady(AppContext.BaseDirectory))
         {
-            const string downloading = "Downloading the game browser (first start only)…";
-            model.Notice = downloading;
+            model.BrowserDownload = 0;
             var shown = -1;
             try
             {
@@ -89,11 +99,11 @@ public partial class MainWindow : Window
                 {
                     var percent = (int)(value * 100);
                     if (percent == Interlocked.Exchange(ref shown, percent)) return;
-                    Dispatcher.UIThread.Post(() => { if (model.Notice.StartsWith(downloading[..^1])) model.Notice = $"{downloading} {percent}%"; });
+                    Dispatcher.UIThread.Post(() => { if (model.BrowserDownload >= 0) model.BrowserDownload = percent; });
                 });
             }
             catch (Exception error) { throw new InvalidOperationException("The game browser could not be downloaded: " + error.Message, error); }
-            if (model.Notice.StartsWith(downloading[..^1])) model.Notice = "";
+            finally { model.BrowserDownload = -1; }
         }
         Program.InitializeBrowser();
         browserInitialized = true;
@@ -207,16 +217,25 @@ public partial class MainWindow : Window
             {
                 var coordinator = model.Coordinator;
                 var options = coordinator is null ? new GameOptions() : await coordinator.ReadGameOptionsAsync();
-                gameWindow = new GameWindow(url, async () =>
+                GameWindow? created = null;
+                created = new GameWindow(url, async () =>
                 {
                     gameWindow = null;
-                    try { if (model.Coordinator is not null) await model.Coordinator.CloseGameAsync(); await model.RefreshAsync(); }
+                    packetWindow?.Close(); packetWindow = null;
+                    try
+                    {
+                        if (model.Coordinator is not null) await model.Coordinator.CloseGameAsync();
+                        await model.GameEndedAsync(created!.Failure, created.DetailsRequested, created.FullScreenToggled ? created.WindowState == WindowState.FullScreen : null);
+                        await model.RefreshAsync();
+                    }
                     catch (Exception error) { model.Notice = error.Message; }
                     if (closeAfterGame) Close();
-                }, coordinator?.LastGameResolution(), (width, height) => coordinator?.RememberGameResolution(width, height)) {
-                    Icon = Icon, WindowState = options.FullScreen ? WindowState.FullScreen : WindowState.Normal };
+                }, GameWindowPlacement.Read(coordinator?.LastGameWindow()), placement => coordinator?.RememberGameWindow(placement.ToJson())) { Icon = Icon };
+                if (options.FullScreen) created.WindowState = WindowState.FullScreen;
+                gameWindow = created;
                 gameWindow.Show();
-              if (model.PacketLogger && string.IsNullOrWhiteSpace(model.PacketPlugin))
+                if (coordinator?.LaunchWarning is { } warning) model.Notice = warning;
+              if (coordinator?.PacketLoggingActive == true && string.IsNullOrWhiteSpace(model.PacketPlugin))
               {
                   packetWindow?.Close();
                   var packetBrowser = new AvaloniaCefBrowser { Address = new Uri(new Uri(url), "/packet-log").AbsoluteUri }.OpeningPopupsExternally();
@@ -257,4 +276,14 @@ public partial class MainWindow : Window
     }
 
     private void ClearPacketPlugin(object? sender, RoutedEventArgs e) => model.PacketPlugin = "";
+
+    private async void CopyActivity(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (Clipboard is { } clipboard) await clipboard.SetTextAsync(model.Activity);
+            model.ActivityStatus = "Copied to the clipboard.";
+        }
+        catch (Exception) { model.ActivityStatus = "The activity could not be copied."; }
+    }
 }

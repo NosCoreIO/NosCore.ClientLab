@@ -62,6 +62,12 @@
   #startup-error { display:none;position:fixed;inset:0;z-index:30;place-items:center;background:#10191eeF;color:#edf5f0;padding:32px;box-sizing:border-box;text-align:center; }
   .desktop.failed #startup-error { display:grid; }
   #startup-error p { color:#b1c2bd;max-width:420px; }
+  #startup-error button { margin:6px;padding:8px 16px;border:0;border-radius:6px;background:#2c4a4f;color:#edf5f0;font:inherit;cursor:pointer; }
+  #startup-error button.primary { background:#b9e8cc;color:#10191e;font-weight:600; }
+  #startup-error footer { display:none; }
+  .desktop #startup-error footer { display:block; }
+  #loading { display:none;position:fixed;inset:0;z-index:4;place-items:center;color:#8fa39d;font:15px/1.4 system-ui,sans-serif;pointer-events:none; }
+  .desktop:not(.started):not(.failed) #loading { display:grid; }
 </style>
 </head>
 <body>
@@ -98,7 +104,9 @@
   <div id="status">starting…</div>
   <div id="log"></div>
 </main>
-<section id="startup-error"><div><h1>NosTale could not start</h1><p>Close this window and open Activity in ClientLab for the error details.</p></div></section>
+<div id="loading" role="status">Loading NosTale…</div>
+<section id="startup-error" role="alert"><div><h1 id="failure-title">NosTale could not start</h1><p>ClientLab kept the details in its Activity page and log files.</p>
+<footer><button id="failure-details" class="primary" type="button">Show details in ClientLab</button><button id="failure-close" type="button">Close game</button></footer></div></section>
 <script>if(!document.documentElement.classList.contains('desktop'))document.write('<script src="https://gameforge.com/tra/game1.js"></'+'script>');</script>
 <script>
   const canvas = document.getElementById('screen');
@@ -131,7 +139,24 @@
   const log = document.getElementById('log');
   let worker = null, renderer = null, packetSends = Promise.resolve();
   let frames = 0, last = performance.now();
-  let startupFailed = false;
+  let startupFailed = false, gameShown = false;
+  // The desktop window reads gameFailed ('start' or 'crash') and what the player chose on the failure screen.
+  function failed() {
+    if (startupFailed) return;
+    startupFailed = true;
+    window.gameFailed = gameShown ? 'crash' : 'start';
+    const title = gameShown ? 'NosTale stopped unexpectedly' : 'NosTale could not start';
+    document.getElementById('failure-title').textContent = title;
+    status.textContent = `${title}. See the log below.`;
+    document.documentElement.classList.add('failed');
+  }
+  function shown() {
+    if (gameShown) return;
+    gameShown = true;
+    document.documentElement.classList.add('started');
+  }
+  for (const [id, action] of [['failure-details', 'logs'], ['failure-close', 'close']])
+    document.getElementById(id).addEventListener('click', () => { window.gameFailureAction = action; });
   // Read by the desktop game window for its title (frames shown per second) and to size itself to the game.
   function publishStats(now, w, h) { window.gameStats = { fps: Math.round(frames * 1000 / (now - last)), w, h }; }
   // Appending to textContent per line is quadratic; lines are batched per frame and the pane keeps the last 1000.
@@ -197,6 +222,7 @@
       bitmaps.transferFromImageBitmap(bmp);
       f.shown++;
       frames++;
+      shown();
       Atomics.add(shownCount, 0, 1);
       Atomics.notify(shownCount, 0);
       const now = performance.now();
@@ -285,24 +311,25 @@
       ctx = ctx || canvas.getContext('2d');
       ctx.putImageData(new ImageData(new Uint8ClampedArray(m.data.buffer), m.w, m.h), 0, 0);
       frames++;
+      shown();
       const now = performance.now();
       if (now - last > 1000) { publishStats(now, m.w, m.h); status.textContent = `${m.w}x${m.h}, ${frames} frames/s shown`; frames = 0; last = now; }
     } else if (m.type === 'bitmap') {
       queued.push(m.bmp);
       while (queued.length > 2) { queued.shift().close(); window.frameStats.overwritten++; }
     } else if (m.type === 'log') {
-        if (desktop && (/FATAL:|Worker failed:|exited: (?:RuntimeError|Error|TypeError)/.test(m.text) || startupFailed)) {
-        startupFailed = true;
-        document.documentElement.classList.add('failed');
+      if (/FATAL:|Worker failed:|exited: (?:RuntimeError|Error|TypeError)/.test(m.text)) failed();
+      if (desktop && startupFailed) {
         fetch('/game/log', { method:'POST', headers:{'Content-Type':'text/plain'}, body:String(m.text).slice(0,8192) }).catch(() => {});
       } else if (desktop && m.text.startsWith('profile:')) {
-        // Periodic frame-time breakdown, so a frame-rate drop in game can be diagnosed from the launcher's Activity.
+        // Periodic frame-time breakdown, so a frame-rate drop in game can be diagnosed from the launcher's log files.
         fetch('/game/log', { method:'POST', headers:{'Content-Type':'text/plain'}, body:m.text.slice(0,8192) }).catch(() => {});
       }
       pending.push(m.text);
       window.allLog.push(m.text);
       if (!flushQueued) { flushQueued = true; requestAnimationFrame(flushLog); }
     } else if (m.type === 'exited') {
+      window.gameExitCode = m.code;
       window.gameExited = true;
     } else if (m.type === 'input') {
       ring = m.ring;
@@ -483,6 +510,7 @@
     if (!bytes) return;
     splashImg = document.getElementById('stage').appendChild(document.createElement('img'));
     splashImg.className = 'splash';
+    document.documentElement.classList.add('started');
     splashImg.alt = '';
     splashImg.src = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
   }
@@ -604,7 +632,7 @@
   // shuts down. Returns whether a running game got the request. A game that has drawn nothing for a second is loading
   // or stalled: it drops the request, so the window closes at once instead.
   window.closeGame = () => {
-    if (!ring || window.gameExited || performance.now() - lastProduced > 1000) return false;
+    if (!ring || window.gameExited || startupFailed || performance.now() - lastProduced > 1000) return false;
     send(IN.close, 0);
     return true;
   };

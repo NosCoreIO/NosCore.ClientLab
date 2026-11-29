@@ -1,0 +1,32 @@
+import {logger} from '../../tools/logger.mjs';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import assert from 'node:assert/strict';
+const html=readFileSync(new URL('../../recomp/web/index.html',import.meta.url),'utf8');
+const source=html.slice(html.indexOf('  let startupFailed = false'),html.indexOf('  // Read by the desktop game window'));
+assert.ok(source.includes('function failed()')&&source.includes('function shown()'),'The failure screen code moved.');
+for(const id of ['loading','startup-error','failure-title','failure-details','failure-close'])assert.ok(html.includes(`id="${id}"`),'Missing #'+id);
+function page(){
+ const elements={},classes=new Set();
+ const element=id=>elements[id]??={textContent:'',listeners:{},addEventListener(type,listener){this.listeners[type]=listener;}};
+ const context=vm.createContext({window:{},status:element('status'),document:{getElementById:element,documentElement:{classList:{add:name=>classes.add(name)}}}});
+ vm.runInContext(source+';globalThis.failed=failed;globalThis.shown=shown;',context);
+ return {context,elements,classes};
+}
+const early=page();
+early.context.failed();
+assert.equal(early.context.window.gameFailed,'start');
+assert.equal(early.elements['failure-title'].textContent,'NosTale could not start');
+assert.ok(early.classes.has('failed')&&early.elements.status.textContent.startsWith('NosTale could not start'));
+const running=page();
+running.context.shown();
+assert.ok(running.classes.has('started'),'The loading text stayed over a running game.');
+running.context.failed();
+running.context.failed();
+assert.equal(running.context.window.gameFailed,'crash');
+assert.equal(running.elements['failure-title'].textContent,'NosTale stopped unexpectedly');
+running.elements['failure-details'].listeners.click();
+assert.equal(running.context.window.gameFailureAction,'logs');
+running.elements['failure-close'].listeners.click();
+assert.equal(running.context.window.gameFailureAction,'close');
+logger.log('PASS: the game page says it could not start before its first frame and that it stopped unexpectedly afterwards, hides its loading text once the game draws, and hands the player\'s choice (details or close) to the desktop window.');
