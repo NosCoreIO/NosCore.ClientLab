@@ -20,7 +20,10 @@ public partial class MainWindow : Window
     private bool browserInitialized;
     private AvaloniaCefBrowser? identityBrowser;
     private GameforgeBrowserIdentity? identityCollector;
-    private bool closing;
+    private Task<IGameforgeIdentity>? identityCreation;
+    private string? identityInstallation;
+    private int identityGeneration;
+    private bool closing, closeAfterGame, shuttingDown;
     private static readonly DataFormat<string> CaptchaFormat = DataFormat.CreateStringApplicationFormat("ClientLab.CaptchaChoice");
     private MainViewModel.CaptchaChoice? captchaPointerChoice;
     private MainViewModel.CaptchaChoice? activeCaptchaDrag;
@@ -46,14 +49,26 @@ public partial class MainWindow : Window
         {
             if (closing) return;
             e.Cancel = true;
+            // A running game is asked to quit as its own close button does: it confirms with the player and saves its
+            // options, and the launcher closes after it. Closing the launcher again meanwhile closes both at once.
+            if (gameWindow is { } game && !closeAfterGame)
+            {
+                closeAfterGame = true;
+                game.Activate(); game.Close();
+                return;
+            }
+            if (shuttingDown) return;
+            shuttingDown = true;
             timer.Stop();
             try
             {
                 if (gameWindow is not null) await gameWindow.CloseGameAsync();
-                  packetWindow?.Close();
-                identityBrowser?.Dispose(); identityCollector?.Dispose();
+                packetWindow?.Close();
+                ReleaseIdentity();
                 model.DisposeLauncherUpdates();
                 if (model.Coordinator is not null) await model.Coordinator.DisposeAsync();
+                // Chromium can only finish closing a browser while this thread still handles window messages.
+                await BrowserLifetime.WaitAllClosedAsync(TimeSpan.FromSeconds(5));
             }
             finally { closing = true; Close(); }
         };
@@ -84,10 +99,26 @@ public partial class MainWindow : Window
         browserInitialized = true;
     }
 
-    private async Task<IGameforgeIdentity> CreateIdentityAsync()
+    /// <summary>The identity collector's browser, shared by every sign-in and launch: a request while it is still starting
+    /// waits for the same one. A new one is made after a failure or when the installation ID changes.</summary>
+    private Task<IGameforgeIdentity> CreateIdentityAsync()
     {
-        if (identityCollector is not null) return identityCollector;
+        string installation;
+        try { installation = model.Coordinator!.GameforgeInstallationId; }
+        catch (Exception error) { return Task.FromException<IGameforgeIdentity>(error); }
+        if (identityCreation is not { IsFaulted: false, IsCanceled: false } || identityInstallation != installation)
+        {
+            ReleaseIdentity();
+            identityInstallation = installation;
+            identityCreation = StartIdentityAsync(identityGeneration);
+        }
+        return identityCreation;
+    }
+
+    private async Task<IGameforgeIdentity> StartIdentityAsync(int generation)
+    {
         await EnsureBrowserAsync();
+        if (generation != identityGeneration) throw new OperationCanceledException("The identity browser was replaced.");
         var collector = model.Coordinator!.CreateBrowserIdentity();
         collector.PrepareCollection = async () =>
         {
@@ -96,23 +127,32 @@ public partial class MainWindow : Window
             await Task.Delay(100); // Let CEF apply the real host bounds before the publisher collects them.
         };
         collector.CollectionFinished = () => Dispatcher.UIThread.Post(() => IdentityBrowserHost.IsVisible = false);
+        identityCollector = collector;
+        identityBrowser = new AvaloniaCefBrowser { Address = collector.Url }.OpeningPopupsExternally();
+        IdentityBrowserHost.Child = identityBrowser;
+        IdentityBrowserHost.IsVisible = true;
         try
         {
-            IdentityBrowserHost.IsVisible = true;
-            identityBrowser = new AvaloniaCefBrowser { Address = collector.Url }.OpeningPopupsExternally();
-            IdentityBrowserHost.Child = identityBrowser;
             await collector.WaitUntilReadyAsync();
-            // Shown only while it loads and collects: a resumed session never collects, so nothing else would hide it.
-            IdentityBrowserHost.IsVisible = false;
-            identityCollector = collector;
+            // Shown only while it loads and collects.
+            if (generation == identityGeneration) IdentityBrowserHost.IsVisible = false;
             return collector;
         }
         catch
         {
-            identityBrowser?.Dispose(); identityBrowser = null; IdentityBrowserHost.Child = null;
-            IdentityBrowserHost.IsVisible = false;
-            collector.Dispose(); throw;
+            if (generation == identityGeneration) ReleaseIdentity();
+            throw;
         }
+    }
+
+    private void ReleaseIdentity()
+    {
+        identityGeneration++;
+        identityCreation = null;
+        identityCollector?.Dispose(); identityCollector = null;
+        if (identityBrowser is { } browser) { identityBrowser = null; _ = browser.CloseAsync(TimeSpan.FromSeconds(5)); }
+        IdentityBrowserHost.Child = null;
+        IdentityBrowserHost.IsVisible = false;
     }
 
     private void CaptchaPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -172,6 +212,7 @@ public partial class MainWindow : Window
                     gameWindow = null;
                     try { if (model.Coordinator is not null) await model.Coordinator.CloseGameAsync(); await model.RefreshAsync(); }
                     catch (Exception error) { model.Notice = error.Message; }
+                    if (closeAfterGame) Close();
                 }, coordinator?.LastGameResolution(), (width, height) => coordinator?.RememberGameResolution(width, height)) {
                     Icon = Icon, WindowState = options.FullScreen ? WindowState.FullScreen : WindowState.Normal };
                 gameWindow.Show();
@@ -180,7 +221,7 @@ public partial class MainWindow : Window
                   packetWindow?.Close();
                   var packetBrowser = new AvaloniaCefBrowser { Address = new Uri(new Uri(url), "/packet-log").AbsoluteUri }.OpeningPopupsExternally();
                   packetWindow = new Window { Title = "ClientLab · Packet logger", Width = 1000, Height = 650, Icon = Icon, Content = packetBrowser };
-                  packetWindow.Closed += (_, _) => packetBrowser.Dispose();
+                  packetWindow.Closed += (_, _) => _ = packetBrowser.CloseAsync(TimeSpan.FromSeconds(5));
                   packetWindow.Show();
               }
             }
