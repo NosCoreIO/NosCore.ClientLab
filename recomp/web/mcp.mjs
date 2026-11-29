@@ -811,7 +811,7 @@ const TOOLS = [
     run: async (a) => { await ensurePage(); return json((await packetsSince(0, a)).list.slice(-(a.last || 30)).map((p) => `${p.direction} ${p.raw}`)); } },
   { name: 'draw_item', description: 'Press Draw Item on the reward window (time-space score, raid box), as its button does: the client sends rsel and the server answers with repay. Closes a talk window first.',
     inputSchema: obj(), run: () => pressed({ op: 'draw_item' }).then(json) },
-  { name: 'time_space_start', description: 'Press START on the time-space window a stone opens (rbr), as its button does: the client sends treq. record presses the record-attempt button instead.',
+  { name: 'time_space_start', description: 'Press START on the time-space window a stone opens (rbr), as its button does; the client picks the request it sends (the result lists it). record presses the record-attempt button instead.',
     inputSchema: obj({ record: { type: 'boolean' } }), run: (a) => pressed({ op: 'time_space_start', record: !!a.record }).then(json) },
   { name: 'quests', description: 'The quests of the quest panel: index, slot (what qt sends), quest id, and which is selected.',
     inputSchema: obj(), run: () => control({ op: 'quests' }).then(json) },
