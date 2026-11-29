@@ -29,7 +29,7 @@ const defaults = { url: arg('--url', 'http://127.0.0.1:8090/'), params: arg('--p
 defaults.guard = arg('--guard', process.env.CLIENTLAB_GUARD || (defaults.log ? `${defaults.log}.guard.json` : ''));
 // Reads (state, screenshots, memory) are left out of the action log.
 const QUIET = new Set(['client_state', 'skills', 'inventory', 'map_grid', 'dialogs', 'screenshot', 'before_after', 'client_log', 'read_memory',
-  'find_signature', 'client_api', 'packets', 'wait_for', 'portals']);
+  'find_signature', 'client_api', 'packets', 'wait_for', 'portals', 'quests']);
 function logAction(name, args, content, error) {
   if (!defaults.log || QUIET.has(name)) return;
   let result = content?.type === 'text' ? content.text : content?.type;
@@ -248,6 +248,15 @@ async function packetsSince(seq, { header, direction, contains } = {}) {
 const packetSeq = async () => (page ? (await page.evaluate(() => window.packetLog?.seq ?? 0).catch(() => 0)) : 0);
 // Where wait_for starts: the packet count just before the last action, so a reply that came before the call is not missed.
 let actionSeq = 0;
+
+// A window button's result with what the client sent for it: the packets it logged since the call, after a moment for the
+// send to go out. Without a packet log the result comes back alone.
+async function pressed(req) {
+  const result = await control(req);
+  await sleep(600);
+  const sent = await packetsSince(actionSeq, { direction: 'send' }).then(({ list }) => list.map((p) => p.raw), () => null);
+  return sent ? { ...result, sent } : result;
+}
 
 async function waitFor({ header, direction, contains, dialog, timeout = 30 }) {
   await ensurePage();
@@ -764,23 +773,26 @@ const TOOLS = [
     inputSchema: obj(), run: async () => {
       const boxes = await control({ op: 'dialogs' });
       const talk = await control({ op: 'npc_dialog' });
-      if (talk.open) boxes.push({ talk: true, text: 'an NPC talk window is open: talk_choose presses a line, close_talk presses the last (End Dialogue)', options: talk.options });
+      if (talk.open) boxes.push({ talk: true, text: `an NPC talk window is open on page ${talk.page} of ${talk.pages}: talk_page turns it, talk_choose presses a line, close_talk presses the last (End Dialogue)`, options: talk.options });
       const offer = await control({ op: 'offer' });
       if (offer.open) boxes.push({ offer: true, text: `an offer window waits to send "${offer.command}": answer_offer accepts or goes back`, command: offer.command });
       const reward = await control({ op: 'reward_window' });
+      if ((await control({ op: 'time_space_window' })).open) boxes.push({ timeSpace: true, text: 'the time-space window is open: time_space_start presses START' });
       if (reward.open && !reward.drawn) boxes.push({ reward: true, text: 'the reward window is open: draw_item presses Draw Item' });
       return json(boxes);
     } },
   { name: 'close_talk', description: 'End the NPC talk by pressing its last line (End Dialogue), which sends what the server waits for, such as the n_run that starts a time-space room. A window with no line is just closed. interact and draw_item do this first.',
-    inputSchema: obj(), run: () => control({ op: 'close_npc_dialog' }).then(json) },
+    inputSchema: obj(), run: () => pressed({ op: 'close_npc_dialog' }).then(json) },
   { name: 'answer_offer', description: 'Answer the offer window some talk lines open (Get Quest): accept sends the line\'s command, as its first button does; otherwise it goes back to the talk.',
-    inputSchema: obj({ accept: { type: 'boolean' } }, ['accept']), run: (a) => control({ op: 'answer_offer', accept: a.accept }).then(json) },
+    inputSchema: obj({ accept: { type: 'boolean' } }, ['accept']), run: (a) => pressed({ op: 'answer_offer', accept: a.accept }).then(json) },
   { name: 'talk_choose', description: 'Press a line of the NPC talk window, by index or by part of its text, as a click on it does; dialogs lists the lines with the command each sends. A line such as Get Quest opens an offer window instead (reported as offer): answer_offer then sends it.',
-    inputSchema: obj({ index: { type: 'integer' }, text: { type: 'string' } }), run: (a) => control({ op: 'talk_choose', index: a.index ?? 0, text: a.text }).then(json) },
+    inputSchema: obj({ index: { type: 'integer' }, text: { type: 'string' } }), run: (a) => pressed({ op: 'talk_choose', index: a.index ?? 0, text: a.text }).then(json) },
+  { name: 'talk_page', description: 'Turn the NPC talk window to its next page (its ▶ button, like a click on the text), or with last to its last page (▶|, like Escape), where End Dialogue and the other lines appear. Returns the page before and after and the lines now shown.',
+    inputSchema: obj({ last: { type: 'boolean' } }), run: (a) => pressed({ op: 'talk_page', last: !!a.last }).then(json) },
   { name: 'answer_dialog', description: 'Press Yes or No on an open yes/no box: the one whose text or answers contain text, else the one at index, else the first.',
     inputSchema: obj({ yes: { type: 'boolean' }, text: { type: 'string', description: 'Part of the box text or of its answers, e.g. "Continue here" or "#revival"' },
       index: { type: 'integer' } }, ['yes']),
-    run: (a) => control({ op: 'answer', yes: a.yes, text: a.text, index: a.index }).then(json) },
+    run: (a) => pressed({ op: 'answer', yes: a.yes, text: a.text, index: a.index }).then(json) },
   { name: 'guard', description: 'Keep the character alive between calls: use hp_item (a potion) when HP is at or below hp_below percent, the same for MP, eat food_item out of combat, and press Yes on any box whose text or answers contain one of accept (e.g. "Teleport", "#revival^0"), and end a talk window left open end_talk_after seconds. Checked before every tool, during walk and wait_for, and every second when idle. No arguments returns the settings and the last things it did; off clears it.',
     inputSchema: obj({ hp_below: { type: 'integer' }, hp_item: { type: 'integer' }, mp_below: { type: 'integer' }, mp_item: { type: 'integer' },
       accept: { type: 'array', items: { type: 'string' } },
@@ -798,7 +810,14 @@ const TOOLS = [
       last: { type: 'integer', description: 'How many, default 30' } }),
     run: async (a) => { await ensurePage(); return json((await packetsSince(0, a)).list.slice(-(a.last || 30)).map((p) => `${p.direction} ${p.raw}`)); } },
   { name: 'draw_item', description: 'Press Draw Item on the reward window (time-space score, raid box), as its button does: the client sends rsel and the server answers with repay. Closes a talk window first.',
-    inputSchema: obj(), run: () => control({ op: 'draw_item' }).then(json) },
+    inputSchema: obj(), run: () => pressed({ op: 'draw_item' }).then(json) },
+  { name: 'time_space_start', description: 'Press START on the time-space window a stone opens (rbr), as its button does: the client sends treq. record presses the record-attempt button instead.',
+    inputSchema: obj({ record: { type: 'boolean' } }), run: (a) => pressed({ op: 'time_space_start', record: !!a.record }).then(json) },
+  { name: 'quests', description: 'The quests of the quest panel: index, slot (what qt sends), quest id, and which is selected.',
+    inputSchema: obj(), run: () => control({ op: 'quests' }).then(json) },
+  { name: 'quest_reward', description: 'Select a quest in the quest panel (by quest id or slot) and press its Reward button, as the clicks do. The client asks to confirm: answer_dialog yes then sends qt 4 with the slot.',
+    inputSchema: obj({ quest: { type: 'integer' }, slot: { type: 'integer' } }),
+    run: (a) => { if (a.quest === undefined && a.slot === undefined) throw new Error('give a quest id or a slot'); return pressed({ op: 'quest_reward', quest: a.quest, slot: a.slot }).then(json); } },
   { name: 'pets', description: 'The mates (pets and partners) the client drives: id, vnum, name, cell, HP %, current order and stance.',
     inputSchema: obj(), run: () => control({ op: 'mates' }).then(json) },
   { name: 'pet_attack', description: 'Order the mates to attack a monster, as a click on it with the mates in control does (the client then sends suctl). A monster with a dialog is hit this way only.',
