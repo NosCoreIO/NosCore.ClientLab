@@ -1,6 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:views="using:NosCore.ClientLab.Launcher"
-        x:Class="NosCore.ClientLab.Launcher.MainWindow" Title="ClientLab" Width="1180" Height="800"
-        MinWidth="1020" MinHeight="740" WindowStartupLocation="CenterScreen" Icon="/Assets/noscore.ico">
+        x:Class="NosCore.ClientLab.Launcher.MainWindow" Title="ClientLab" Width="1100" Height="720"
+        MinWidth="1020" MinHeight="600" WindowStartupLocation="CenterScreen" Icon="/Assets/noscore.ico">
   <Window.Resources><views:NewsPageHeightConverter x:Key="NewsPageHeight" /></Window.Resources>
   <Grid>
               <Viewbox Stretch="UniformToFill" ClipToBounds="True" IsVisible="{Binding !HasArtwork}">
@@ -50,22 +50,28 @@
       </Grid>
       <Grid Grid.Row="1" Margin="32,18,32,26">
         <Grid IsVisible="{Binding IsLibrary}" ColumnDefinitions="1.12*,*" ColumnSpacing="52">
-          <Grid RowDefinitions="*,Auto" RowSpacing="16" Margin="8,0,4,8">
+          <Grid x:Name="HeroColumn" RowDefinitions="*,Auto" RowSpacing="16" Margin="8,0,4,8">
             <StackPanel VerticalAlignment="Bottom" Spacing="8">
-              <TextBlock Text="YOUR NEXT CHAPTER STARTS HERE" FontSize="10" LetterSpacing="2.4" Foreground="#C0DBD3" />
+              <TextBlock Text="YOUR NEXT CHAPTER STARTS HERE" FontSize="12" LetterSpacing="2.4" Foreground="#C0DBD3" />
               <TextBlock Text="NosTale" FontSize="54" FontWeight="Bold" LetterSpacing="-2" Foreground="#FAFCF4" />
               <TextBlock Text="A world worth coming back to." FontSize="15" Foreground="#DBE6E1" />
             </StackPanel>
           <StackPanel Grid.Row="1" Spacing="10" IsVisible="{Binding HasNews}">
             <Grid ColumnDefinitions="*,Auto">
-              <TextBlock Text="NEWS &amp; EVENTS" Classes="eyebrow" FontSize="10" VerticalAlignment="Center" />
+              <TextBlock Text="NEWS &amp; EVENTS" Classes="eyebrow" FontSize="12" VerticalAlignment="Center" />
               <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" IsVisible="{Binding CanPageNews}">
                 <Button Content="‹" Classes="subtle" FontSize="19" Padding="9,0" Command="{Binding PreviousNewsCommand}" IsEnabled="{Binding CanPreviousNews}" AutomationProperties.Name="Previous news page" />
-                <TextBlock Text="{Binding NewsPageLabel}" FontSize="10" Classes="muted" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding NewsPageLabel}" FontSize="12" Classes="muted" VerticalAlignment="Center" />
                 <Button Content="›" Classes="subtle" FontSize="19" Padding="9,0" Command="{Binding NextNewsCommand}" IsEnabled="{Binding CanNextNews}" AutomationProperties.Name="Next news page" />
               </StackPanel>
             </Grid>
-            <Carousel ItemsSource="{Binding NewsPages}" SelectedIndex="{Binding NewsPageIndex, Mode=TwoWay}" Height="{Binding Bounds.Width, RelativeSource={RelativeSource Self}, Converter={StaticResource NewsPageHeight}}" ClipToBounds="True">
+            <Carousel ItemsSource="{Binding NewsPages}" SelectedIndex="{Binding NewsPageIndex, Mode=TwoWay}" ClipToBounds="True">
+              <Carousel.Height>
+                <MultiBinding Converter="{StaticResource NewsPageHeight}">
+                  <Binding Path="Bounds.Width" RelativeSource="{RelativeSource Self}" />
+                  <Binding Path="Bounds.Height" ElementName="HeroColumn" />
+                </MultiBinding>
+              </Carousel.Height>
               <Carousel.PageTransition><PageSlide Duration="0:0:0.2" Orientation="Horizontal" /></Carousel.PageTransition>
               <Carousel.ItemTemplate><DataTemplate>
             <ItemsControl ItemsSource="{Binding Items}">
@@ -73,13 +79,13 @@
               <ItemsControl.ItemTemplate>
                 <DataTemplate>
                   <Button Classes="news" Margin="0,0,8,8" Padding="0" ClipToBounds="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                          Command="{Binding $parent[Window].DataContext.OpenNewsCommand}" CommandParameter="{Binding Url}">
-                    <Grid RowDefinitions="Auto,Auto">
-                      <Border Background="#223B42" ClipToBounds="True"><Viewbox Stretch="Uniform"><Image Source="{Binding Image}" Width="444" Height="250" Stretch="UniformToFill" /></Viewbox></Border>
-                      <Border Background="#CC102226" CornerRadius="4" Padding="5,3" Margin="8" HorizontalAlignment="Left" VerticalAlignment="Top"><TextBlock Text="{Binding Category}" FontSize="8" LetterSpacing="1.3" Foreground="#D0F2DE" /></Border>
+                          Command="{Binding $parent[Window].DataContext.OpenNewsCommand}" CommandParameter="{Binding Url}" AutomationProperties.Name="{Binding Title}" ToolTip.Tip="{Binding Title}">
+                    <Grid RowDefinitions="*,Auto">
+                      <Border Background="#223B42" ClipToBounds="True"><Viewbox Stretch="UniformToFill"><Image Source="{Binding Image}" Width="444" Height="250" Stretch="UniformToFill" /></Viewbox></Border>
+                      <Border Background="#CC102226" CornerRadius="4" Padding="6,3" Margin="8" HorizontalAlignment="Left" VerticalAlignment="Top"><TextBlock Text="{Binding Category}" FontSize="12" LetterSpacing="1" Foreground="#D0F2DE" /></Border>
                       <Grid Grid.Row="1" RowDefinitions="Auto,Auto" RowSpacing="5" Margin="12,8">
                         <TextBlock Text="{Binding Title}" TextWrapping="Wrap" MaxLines="2" Height="32" TextTrimming="CharacterEllipsis" FontSize="12" LineHeight="16" />
-                        <Grid Grid.Row="1" ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Date}" Classes="muted" FontSize="9" /><TextBlock Grid.Column="1" Text="↗" Foreground="#B9E8CC" FontSize="12" /></Grid>
+                        <Grid Grid.Row="1" ColumnDefinitions="*,Auto"><TextBlock Text="{Binding Date}" Classes="muted" FontSize="12" /><TextBlock Grid.Column="1" Text="↗" Foreground="#B9E8CC" FontSize="12" /></Grid>
                       </Grid>
                     </Grid>
                   </Button>
@@ -91,8 +97,9 @@
           </StackPanel>
           </Grid>
           <Border Grid.Column="1" CornerRadius="22" Background="#CC111D22" BorderBrush="#66778E8A" BorderThickness="1" Padding="28,24" VerticalAlignment="Center" MaxHeight="650">
-          <Grid RowDefinitions="*,Auto">
-              <StackPanel Spacing="14" Margin="0,6" VerticalAlignment="Center">
+          <Grid RowDefinitions="*,Auto,Auto">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel Spacing="14" Margin="0,6,4,6" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" Spacing="8" IsEnabled="{Binding CanSelectMode}">
                   <Button Content="Gameforge" Classes="mode" Classes.active="{Binding UseGameforge}" Command="{Binding SelectModeCommand}" CommandParameter="gameforge" />
                   <Button Content="Private server" Classes="mode" Classes.active="{Binding !UseGameforge}" Command="{Binding SelectModeCommand}" CommandParameter="noscore" />
@@ -106,7 +113,12 @@
                   <TextBlock Text="Welcome back." FontSize="34" FontWeight="SemiBold" LetterSpacing="-0.8" />
                   <TextBlock Text="{Binding WelcomeMessage}" Classes="muted" FontSize="13" LineHeight="21" TextWrapping="Wrap" />
                 </StackPanel>
-                <Border IsVisible="{Binding HasNotice}" Classes="notice" Padding="13"><TextBlock Text="{Binding Notice}" TextWrapping="Wrap" FontSize="12" /></Border>
+                <Border IsVisible="{Binding HasNotice}" Classes="notice" Padding="13,9,6,9">
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                    <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Classes="subtle" Content="✕" Padding="8,3" VerticalAlignment="Top" Command="{Binding DismissNoticeCommand}" AutomationProperties.Name="Dismiss message" ToolTip.Tip="Dismiss" />
+                  </Grid>
+                </Border>
                 <Border IsVisible="{Binding HasSignInError}" Classes="notice" Padding="13"><TextBlock Text="{Binding SignInError}" TextWrapping="Wrap" FontSize="12" /></Border>
                 <StackPanel Spacing="12" IsVisible="{Binding ShowCredentials}" IsEnabled="{Binding !SignInBusy}">
                   <StackPanel Spacing="7"><TextBlock Text="{Binding AccountLabel}" FontSize="12" Foreground="#C9D2D0" /><TextBox Text="{Binding SignInEmail}" Watermark="Your account" AutomationProperties.Name="Account" /></StackPanel>
@@ -116,7 +128,7 @@
                 <Border IsVisible="{Binding SignedIn}" Classes="card" Padding="17">
                   <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
                     <Border Background="#294C41" Width="38" Height="38" CornerRadius="19"><TextBlock Text="✓" Foreground="#B9E8CC" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="17" /></Border>
-                    <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center"><TextBlock Text="{Binding SignedInAs}" FontWeight="SemiBold" FontSize="14" /><TextBlock Text="Ready for your adventure" Classes="muted" FontSize="11" /></StackPanel>
+                    <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center"><TextBlock Text="{Binding SignedInAs}" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding SignedInAs}" /><TextBlock Text="Ready for your adventure" Classes="muted" FontSize="12" TextTrimming="CharacterEllipsis" /></StackPanel>
                     <Button Grid.Column="2" Classes="subtle" Content="Sign out" Command="{Binding SignOutCommand}" IsEnabled="{Binding CanSignOut}" />
                   </Grid>
                 </Border>
@@ -127,32 +139,51 @@
                     <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Name}" /></DataTemplate></ComboBox.ItemTemplate>
                   </ComboBox>
                 </StackPanel>
-                <StackPanel Spacing="8">
-                  <Button Classes="primary" Content="{Binding ActionLabel}" Command="{Binding PrimaryCommand}" IsEnabled="{Binding CanPrimary}" IsDefault="True" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Height="52" />
-                  <ProgressBar Value="{Binding Progress}" Maximum="100" IsIndeterminate="{Binding IsIndeterminate}" IsVisible="{Binding Busy}" Height="3" Foreground="#B9E8CC" />
-                  <ProgressBar IsIndeterminate="True" IsVisible="{Binding SignInBusy}" Height="3" Foreground="#B9E8CC" />
-                  <TextBlock Text="{Binding Message}" IsVisible="{Binding Busy}" Classes="muted" FontSize="11" TextWrapping="Wrap" />
-                  <Button Content="Cancel" Classes="subtle" Command="{Binding CancelCommand}" IsVisible="{Binding Busy}" HorizontalAlignment="Center" />
-                </StackPanel>
               </StackPanel>
-            <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,24,0,8">
-              <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center"><Ellipse Width="5" Height="5" Fill="#B9E8CC" VerticalAlignment="Center" /><TextBlock Text="{Binding StatusLabel}" Classes="muted" FontSize="10" /></StackPanel>
-              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                <Button Classes="subtle" IsVisible="{Binding LauncherUpdateReady}" Content="{Binding LauncherUpdateLabel, StringFormat='{}{0} · Restart'}" Command="{Binding RestartToUpdateCommand}" FontSize="10" ToolTip.Tip="Restarts ClientLab on the new version. Otherwise it is used the next time ClientLab starts." />
-                <Button Classes="subtle" Content="Check for updates" Command="{Binding CheckUpdatesCommand}" IsEnabled="{Binding CanCheck}" FontSize="10" />
+            </ScrollViewer>
+            <StackPanel Grid.Row="1" Spacing="8" Margin="0,8,0,0">
+              <Button Classes="primary" Content="{Binding ActionLabel}" Command="{Binding PrimaryCommand}" IsEnabled="{Binding CanPrimary}" IsDefault="{Binding PlayIsDefault}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Height="52" />
+              <ProgressBar Value="{Binding ShownProgress}" Maximum="100" IsIndeterminate="{Binding IsIndeterminate}" IsVisible="{Binding ShowProgress}" Height="3" Foreground="#B9E8CC" />
+              <ProgressBar IsIndeterminate="True" IsVisible="{Binding SignInBusy}" Height="3" Foreground="#B9E8CC" />
+              <TextBlock Text="{Binding ProgressMessage}" IsVisible="{Binding ShowProgress}" Classes="muted" FontSize="12" TextWrapping="Wrap" />
+              <Button Content="Cancel" Classes="subtle" Command="{Binding CancelCommand}" IsVisible="{Binding Busy}" HorizontalAlignment="Center" />
+            </StackPanel>
+            <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="8" Margin="0,16,0,4">
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="7" VerticalAlignment="Center">
+                <Ellipse Width="6" Height="6" Fill="#B9E8CC" VerticalAlignment="Center" IsVisible="{Binding !HasError}" />
+                <Ellipse Width="6" Height="6" Fill="#F0A58F" VerticalAlignment="Center" IsVisible="{Binding HasError}" />
+                <TextBlock Grid.Column="1" Text="{Binding StatusLabel}" Classes="muted" FontSize="12" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusLabel}" />
+              </Grid>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                <Button Classes="subtle" IsVisible="{Binding HasError}" Content="Retry" Command="{Binding CheckUpdatesCommand}" IsEnabled="{Binding CanCheck}" FontSize="12" />
+                <Button Classes="subtle" IsVisible="{Binding HasError}" Content="View details" Command="{Binding ViewDetailsCommand}" FontSize="12" />
+                <Button Classes="subtle" IsVisible="{Binding LauncherUpdateReady}" Content="{Binding LauncherUpdateLabel, StringFormat='{}{0} · Restart'}" Command="{Binding RestartToUpdateCommand}" FontSize="12" ToolTip.Tip="Restarts ClientLab on the new version. Otherwise it is used the next time ClientLab starts." />
+                <Button Classes="subtle" Content="Check for updates" Command="{Binding CheckUpdatesCommand}" IsEnabled="{Binding CanCheck}" IsVisible="{Binding !HasError}" FontSize="12" />
               </StackPanel>
             </Grid>
           </Grid>
           </Border>
         </Grid>
         <Grid IsVisible="{Binding IsActivity}" RowDefinitions="Auto,*" RowSpacing="14">
-          <TextBlock Text="Activity" FontSize="22" FontWeight="SemiBold" />
-          <Border Grid.Row="1" Classes="card" Padding="16"><TextBox Text="{Binding Activity, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Cascadia Code, Consolas, monospace" FontSize="11" BorderThickness="0" Background="Transparent" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Auto" /></Border>
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+            <TextBlock Text="Activity" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="{Binding ActivityStatus}" Classes="muted" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" />
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+              <Button Content="Copy" Click="CopyActivity" ToolTip.Tip="Copies the lines shown here, to paste into a bug report." />
+              <Button Content="Open logs folder" Command="{Binding OpenLogsFolderCommand}" ToolTip.Tip="The full logs of the last sessions, one file per day." />
+            </StackPanel>
+          </Grid>
+          <Border Grid.Row="1" Classes="card" Padding="16"><TextBox Text="{Binding Activity, Mode=OneWay}" IsReadOnly="True" AutomationProperties.Name="Activity log" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Cascadia Code, Consolas, monospace" FontSize="12" BorderThickness="0" Background="Transparent" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Auto" /></Border>
         </Grid>
         <ScrollViewer IsVisible="{Binding IsSettings}" HorizontalScrollBarVisibility="Disabled">
           <StackPanel Spacing="18" MaxWidth="620" HorizontalAlignment="Left">
             <TextBlock Text="Settings" FontSize="22" FontWeight="SemiBold" />
-            <Border IsVisible="{Binding HasNotice}" Classes="notice" Padding="13"><TextBlock Text="{Binding Notice}" TextWrapping="Wrap" /></Border>
+            <Border IsVisible="{Binding HasNotice}" Classes="notice" Padding="13,9,6,9">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <TextBlock Text="{Binding Notice}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="subtle" Content="✕" Padding="8,3" VerticalAlignment="Top" Command="{Binding DismissNoticeCommand}" AutomationProperties.Name="Dismiss message" ToolTip.Tip="Dismiss" />
+              </Grid>
+            </Border>
             <Border Classes="card" Padding="22"><StackPanel Spacing="11" IsEnabled="{Binding !Running}">
               <TextBlock Text="Game preferences" FontSize="15" FontWeight="SemiBold" />
               <CheckBox Content="Music" IsChecked="{Binding GameMusic}" />
@@ -165,35 +196,40 @@
             <Border Classes="card" Padding="22"><StackPanel Spacing="11">
               <TextBlock Text="Game files" FontSize="15" FontWeight="SemiBold" />
               <TextBlock Text="The folder with your NosTale install. ClientLab builds and plays from these files; leave it empty to download from Gameforge instead." Classes="muted" TextWrapping="Wrap" FontSize="12" />
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10"><TextBox Text="{Binding ImportDirectory}" Watermark="Path to your NosTale installation" /><Button Grid.Column="1" Content="Browse…" Click="BrowseImport" /></Grid>
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10"><TextBox Text="{Binding ImportDirectory}" Watermark="Path to your NosTale installation" AutomationProperties.Name="NosTale installation folder" /><Button Grid.Column="1" Content="Browse…" Click="BrowseImport" /></Grid>
             </StackPanel></Border>
             <Border Classes="card" Padding="22"><StackPanel Spacing="12">
               <TextBlock Text="Gameforge sign-in" FontSize="15" FontWeight="SemiBold" />
               <TextBlock Text="Choose Gameforge or Private server on Home." Classes="muted" />
               <TextBlock Text="Remember me stores your email and password in the system credential store. Sign out removes them." Classes="muted" TextWrapping="Wrap" FontSize="12" />
-              <Expander Header="Advanced sign-in options" HorizontalAlignment="Stretch">
-                <StackPanel Spacing="12" Margin="0,10,0,0">
-                  <TextBlock Text="Device verification uses Gameforge's official script in the embedded browser. An existing identity file can supply your registered installation ID. Keep this file on your own device." Classes="muted" TextWrapping="Wrap" FontSize="12" />
-                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10"><TextBox Text="{Binding IdentityFile}" Watermark="Official Gameforge identity (.json)" /><Button Grid.Column="1" Content="Browse…" Click="BrowseIdentity" /></Grid>
-                  <TextBox Text="{Binding InstallationId}" Watermark="Installation ID override (optional)" />
-                </StackPanel>
-              </Expander>
             </StackPanel></Border>
             <Border Classes="card" Padding="22" IsVisible="{Binding !UseGameforge}"><StackPanel Spacing="10">
               <TextBlock Text="Private server" FontSize="15" FontWeight="SemiBold" />
-              <TextBlock Text="Authentication URL" Classes="muted" /><TextBox Text="{Binding PrivateAuthUrl}" Watermark="https://127.0.0.1:7001" />
-              <TextBlock Text="Game server host (optional)" Classes="muted" /><TextBox Text="{Binding PrivateServerHost}" Watermark="Use the server advertised by the game" />
-              <TextBlock Text="Port mappings (optional)" Classes="muted" /><TextBox Text="{Binding PrivatePortRemap}" Watermark="4000=4000,5000=5000" />
+              <TextBlock Text="Authentication URL" Classes="muted" /><TextBox Text="{Binding PrivateAuthUrl}" Watermark="https://127.0.0.1:7001" AutomationProperties.Name="Authentication URL" />
+              <TextBlock Text="Game server host (optional)" Classes="muted" /><TextBox Text="{Binding PrivateServerHost}" Watermark="Use the server advertised by the game" AutomationProperties.Name="Game server host" />
+              <TextBlock Text="Port mappings (optional)" Classes="muted" /><TextBox Text="{Binding PrivatePortRemap}" Watermark="4000=4000,5000=5000" AutomationProperties.Name="Port mappings" />
             </StackPanel></Border>
-            <Border Classes="card" Padding="22"><StackPanel Spacing="11">
-              <TextBlock Text="Developer tools" FontSize="15" FontWeight="SemiBold" />
-              <CheckBox Content="Open packet logger when the game starts" IsChecked="{Binding PacketLogger}" />
-              <TextBlock Text="Cleartext packets are saved to a timestamped JSONL file in the data folder's packet-logs directory. Logs can include account and chat data. Choose Save settings to apply." Classes="muted" TextWrapping="Wrap" FontSize="12" />
-              <TextBlock Text="Packet logger plugin (optional)" Classes="muted" />
-              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10"><TextBox Text="{Binding PacketPlugin}" Watermark="Built-in packet window" /><Button Grid.Column="1" Content="Browse…" Click="BrowsePacketPlugin" /><Button Grid.Column="2" Content="Use built-in" Click="ClearPacketPlugin" /></Grid>
-              <TextBlock Text="A plugin is a .NET assembly implementing NosCore.ClientLab.Plugins.IPacketPlugin. It replaces the built-in window, receives every captured packet and can read game memory, call client functions and send packets. It runs inside ClientLab with your permissions: only choose plugins you trust." Classes="muted" TextWrapping="Wrap" FontSize="12" />
-            </StackPanel></Border>
-            <Button Classes="primary" Content="Save settings" Command="{Binding SaveSettingsCommand}" IsEnabled="{Binding CanSaveSettings}" HorizontalAlignment="Left" />
+            <Border Classes="card" Padding="22">
+              <Expander Header="Advanced" HorizontalAlignment="Stretch" AutomationProperties.Name="Advanced settings">
+                <StackPanel Spacing="12" Margin="0,10,0,0">
+                  <TextBlock Text="For troubleshooting and development. Most players never need these." Classes="muted" TextWrapping="Wrap" FontSize="12" />
+                  <TextBlock Text="Device verification" FontSize="14" FontWeight="SemiBold" />
+                  <TextBlock Text="Device verification uses Gameforge's official script in the embedded browser. An existing identity file can supply your registered installation ID. Keep this file on your own device." Classes="muted" TextWrapping="Wrap" FontSize="12" />
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10"><TextBox Text="{Binding IdentityFile}" Watermark="Official Gameforge identity (.json)" AutomationProperties.Name="Gameforge identity file" /><Button Grid.Column="1" Content="Browse…" Click="BrowseIdentity" /></Grid>
+                  <TextBox Text="{Binding InstallationId}" Watermark="Installation ID override (optional)" AutomationProperties.Name="Installation ID override" />
+                  <TextBlock Text="Developer tools" FontSize="14" FontWeight="SemiBold" Margin="0,8,0,0" />
+                  <CheckBox Content="Open packet logger when the game starts" IsChecked="{Binding PacketLogger}" />
+                  <TextBlock Text="Cleartext packets are saved to a timestamped JSONL file in the data folder's packet-logs directory. Logs can include account and chat data." Classes="muted" TextWrapping="Wrap" FontSize="12" />
+                  <TextBlock Text="Packet logger plugin (optional)" Classes="muted" />
+                  <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10"><TextBox Text="{Binding PacketPlugin}" Watermark="Built-in packet window" AutomationProperties.Name="Packet logger plugin" /><Button Grid.Column="1" Content="Browse…" Click="BrowsePacketPlugin" /><Button Grid.Column="2" Content="Use built-in" Click="ClearPacketPlugin" /></Grid>
+                  <TextBlock Text="A plugin is a .NET assembly implementing NosCore.ClientLab.Plugins.IPacketPlugin. It replaces the built-in window, receives every captured packet and can read game memory, call client functions and send packets. It runs inside ClientLab with your permissions: only choose plugins you trust." Classes="muted" TextWrapping="Wrap" FontSize="12" />
+                </StackPanel>
+              </Expander>
+            </Border>
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14" Margin="0,0,0,8">
+              <Button Classes="primary" Content="Save settings" Command="{Binding SaveSettingsCommand}" IsEnabled="{Binding CanSaveSettings}" />
+              <TextBlock Grid.Column="1" Text="{Binding SettingsStatus}" Classes="muted" Classes.unsaved="{Binding SettingsDirty}" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" />
+            </Grid>
           </StackPanel>
         </ScrollViewer>
       </Grid>
@@ -205,12 +241,12 @@
           <TextBlock Text="Finish signing in" FontSize="18" FontWeight="SemiBold" />
           <Border IsVisible="{Binding HasSignInError}" Background="#3A2420" BorderBrush="#7A4B42" BorderThickness="1" CornerRadius="8" Padding="12"><TextBlock Text="{Binding SignInError}" Foreground="#F0C5BC" TextWrapping="Wrap" FontSize="12" /></Border>
           <StackPanel Spacing="10" IsVisible="{Binding StageCredentials}">
-            <TextBox Text="{Binding SignInEmail}" Watermark="Gameforge email" />
-            <TextBox Text="{Binding SignInPassword}" Watermark="Password" PasswordChar="●" />
+            <TextBox Text="{Binding SignInEmail}" Watermark="Gameforge email" AutomationProperties.Name="Gameforge email" />
+            <TextBox Text="{Binding SignInPassword}" Watermark="Password" PasswordChar="●" AutomationProperties.Name="Password" />
           </StackPanel>
           <StackPanel Spacing="8" IsVisible="{Binding StageOtp}">
             <TextBlock Text="Enter the code from your authenticator app." Classes="muted" FontSize="12" />
-            <TextBox Text="{Binding SignInOtp}" Watermark="Authenticator code" />
+            <TextBox Text="{Binding SignInOtp}" Watermark="Authenticator code" AutomationProperties.Name="Authenticator code" />
           </StackPanel>
           <StackPanel Spacing="10" IsVisible="{Binding StageCaptcha}" IsEnabled="{Binding !SignInBusy}">
             <TextBlock Text="Read Gameforge's instruction, then drag an item onto the picture." TextWrapping="Wrap" FontSize="13" />
@@ -235,10 +271,10 @@
             <Border x:Name="CaptchaDropTarget" DragDrop.AllowDrop="True" Background="#F8FAF5" BorderBrush="#78B99C" BorderThickness="2" CornerRadius="12" Padding="14" HorizontalAlignment="Center" Width="210">
               <StackPanel Spacing="10">
                 <Image Source="{Binding CaptchaTarget}" Stretch="Uniform" Width="160" Height="160" IsHitTestVisible="False" />
-                <TextBlock Text="Drop your item here" HorizontalAlignment="Center" Foreground="#365848" FontSize="11" IsHitTestVisible="False" />
+                <TextBlock Text="Drop your item here" HorizontalAlignment="Center" Foreground="#365848" FontSize="12" IsHitTestVisible="False" />
               </StackPanel>
             </Border>
-            <TextBlock Text="You can also click the number under an item to submit it." Classes="muted" FontSize="11" TextWrapping="Wrap" HorizontalAlignment="Center" />
+            <TextBlock Text="You can also click the number under an item to submit it." Classes="muted" FontSize="12" TextWrapping="Wrap" HorizontalAlignment="Center" />
           </StackPanel>
           <StackPanel Spacing="6" IsVisible="{Binding StageAccounts}">
             <TextBlock Text="Choose your game account" FontSize="13" />
@@ -253,7 +289,7 @@
           <ProgressBar IsIndeterminate="True" IsVisible="{Binding SignInBusy}" Height="3" Foreground="#B9F074" />
           <Grid ColumnDefinitions="Auto,*,Auto">
             <Button Content="Cancel" Command="{Binding CancelSignInCommand}" IsEnabled="{Binding !SignInBusy}" />
-            <Button Grid.Column="2" Classes="primary" Content="{Binding SignInSubmitLabel}" Command="{Binding SignInSubmitCommand}" IsDefault="True" IsVisible="{Binding SignInSubmitVisible}" IsEnabled="{Binding !SignInBusy}" />
+            <Button Grid.Column="2" Classes="primary" Content="{Binding SignInSubmitLabel}" Command="{Binding SignInSubmitCommand}" IsDefault="{Binding SignInVisible}" IsVisible="{Binding SignInSubmitVisible}" IsEnabled="{Binding !SignInBusy}" />
           </Grid>
         </StackPanel>
         </ScrollViewer>

@@ -112,6 +112,7 @@ DiscoveryChecks.Run();
 await StartupChecks.RunAsync();
 await AnalysisChecks.RunAsync();
 NewsChecks.Run();
+await LauncherMessagesChecks.RunAsync();
 await CompilationCacheChecks.RunAsync();
 await HostBundleChecks.RunAsync();
 await StructuredDispatchChecks.RunAsync();

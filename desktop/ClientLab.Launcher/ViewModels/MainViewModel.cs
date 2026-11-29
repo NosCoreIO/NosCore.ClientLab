@@ -57,6 +57,14 @@ public partial class MainViewModel : ObservableObject
     partial void OnArtworkChanged(Bitmap? value) => OnPropertyChanged(nameof(HasArtwork));
     [ObservableProperty] private string message = "Getting things ready…";
     [ObservableProperty] private string notice = "";
+    /// <summary>The first-start Chromium download in percent, or -1 when none is running.</summary>
+    [ObservableProperty] private int browserDownload = -1;
+    [ObservableProperty] private string activityStatus = "";
+    [ObservableProperty] private string settingsStatus = "";
+    [ObservableProperty] private bool settingsDirty;
+    private string? shownError;
+    private bool failedTask;
+    private DateTime? busySince;
     [ObservableProperty] private bool busy = true;
     [ObservableProperty] private bool initialized;
     [ObservableProperty] private bool running;
@@ -131,8 +139,16 @@ public partial class MainViewModel : ObservableObject
     public bool IsLibrary => CurrentPage == "library";
     public bool IsActivity => CurrentPage == "activity";
     public bool IsSettings => CurrentPage == "settings";
+    /// <summary>Enter plays only from Home: typing in a Settings field and pressing Enter must not launch the game.</summary>
+    public bool PlayIsDefault => IsLibrary && !SignInVisible;
     public bool HasNotice => !string.IsNullOrWhiteSpace(Notice);
-    public bool IsIndeterminate => Busy && Progress <= 0;
+    public bool DownloadingBrowser => BrowserDownload >= 0;
+    public bool ShowProgress => Busy || DownloadingBrowser;
+    public double ShownProgress => DownloadingBrowser ? BrowserDownload : Progress;
+    public string ProgressMessage => DownloadingBrowser ? "Downloading the game browser (first start only)…" : Message;
+    public bool IsIndeterminate => ShowProgress && ShownProgress <= 0;
+    public bool HasError => failedTask && !Busy;
+    public bool CanCheckOrRetry => CanCheck && !HasError;
     public bool CanAct => Initialized && !Busy;
     public bool CanPrimary => Initialized && !SignInBusy && !SignInVisible && (ShowCredentials || !Busy);
     public bool ShowCredentials => !SignedIn;
@@ -144,24 +160,29 @@ public partial class MainViewModel : ObservableObject
     public bool CanPlayCurrent => CanAct && HasBuild;
     private bool UpdateAvailable => state["remote"]?["id"]?.GetValue<string>() is { } remote && remote != state["active"]?["id"]?.GetValue<string>();
     private bool HasGameFolder => !string.IsNullOrWhiteSpace(state["settings"]?["import_dir"]?.GetValue<string>());
-    public string ActionLabel => SignInBusy ? "Signing in…" : ShowCredentials ? "Sign in  →" : Busy ? "Updating game…" : Running ? "Resume game  →" : HasBuild ? "Play NosTale  →" : "Retry game update  →";
-    public string StatusLabel => Busy ? Stage : Running ? "Game is running" : HasBuild ? "Ready to play" : "Ready for your adventure";
+    public string ActionLabel => DownloadingBrowser ? $"Downloading game browser… {BrowserDownload}%" : SignInBusy ? "Signing in…" : ShowCredentials ? "Sign in  →" :
+        Busy ? "Updating game…" + Elapsed : Running ? "Resume game  →" : HasBuild ? "Play NosTale  →" : "Retry game update  →";
+    public string StatusLabel => Busy ? Stage : HasError ? "Something went wrong" : Running ? "Game is running" : HasBuild ? "Ready to play" : "Ready for your adventure";
+    private string Elapsed => busySince is { } since && DateTime.UtcNow - since is { TotalSeconds: >= 3 } elapsed ? $" {(int)elapsed.TotalMinutes}:{elapsed.Seconds:00}" : "";
 
     partial void OnCurrentPageChanged(string value)
     {
-        OnPropertyChanged(nameof(IsLibrary)); OnPropertyChanged(nameof(IsActivity)); OnPropertyChanged(nameof(IsSettings));
+        OnPropertyChanged(nameof(IsLibrary)); OnPropertyChanged(nameof(IsActivity)); OnPropertyChanged(nameof(IsSettings)); OnPropertyChanged(nameof(PlayIsDefault));
     }
     partial void OnNoticeChanged(string value) => OnPropertyChanged(nameof(HasNotice));
-    partial void OnBusyChanged(bool value) => NotifyActions();
+    partial void OnBusyChanged(bool value) { busySince = value ? DateTime.UtcNow : null; NotifyActions(); }
+    partial void OnBrowserDownloadChanged(int value) => NotifyActions();
+    partial void OnMessageChanged(string value) => OnPropertyChanged(nameof(ProgressMessage));
     partial void OnInitializedChanged(bool value) => NotifyActions();
     partial void OnRunningChanged(bool value) => NotifyActions();
     partial void OnHasBuildChanged(bool value) => NotifyActions();
     partial void OnToolsReadyChanged(bool value) => NotifyActions();
-    partial void OnProgressChanged(double value) => OnPropertyChanged(nameof(IsIndeterminate));
+    partial void OnProgressChanged(double value) { OnPropertyChanged(nameof(IsIndeterminate)); OnPropertyChanged(nameof(ShownProgress)); }
 
     private void NotifyActions()
     {
-        foreach (var name in new[] { nameof(CanAct), nameof(CanPrimary), nameof(CanCheck), nameof(CanSignOut), nameof(CanSaveSettings), nameof(CanSelectMode), nameof(CanPlayCurrent), nameof(ActionLabel), nameof(StatusLabel), nameof(IsIndeterminate), nameof(ShowCredentials), nameof(WelcomeMessage), nameof(CanSwitchLogin), nameof(ShowLoginSwitcher), nameof(ShowGameAccountPicker) })
+        foreach (var name in new[] { nameof(CanAct), nameof(CanPrimary), nameof(CanCheck), nameof(CanSignOut), nameof(CanSaveSettings), nameof(CanSelectMode), nameof(CanPlayCurrent), nameof(ActionLabel), nameof(StatusLabel), nameof(IsIndeterminate), nameof(ShowCredentials), nameof(WelcomeMessage), nameof(CanSwitchLogin), nameof(ShowLoginSwitcher), nameof(ShowGameAccountPicker),
+                     nameof(DownloadingBrowser), nameof(ShowProgress), nameof(ShownProgress), nameof(ProgressMessage), nameof(HasError), nameof(CanCheckOrRetry), nameof(PlayIsDefault) })
             OnPropertyChanged(name);
     }
 
@@ -272,14 +293,14 @@ public partial class MainViewModel : ObservableObject
             HasBuild = state["active"] is not null;
             ToolsReady = state["tools"]?.AsObject().All(p => p.Value?.GetValue<bool>() == true) == true;
             Message = state["message"]?.GetValue<string>() ?? "Ready";
-            Stage = state["stage"]?.GetValue<string>() switch
-            {
-                "checking" => "Checking game files", "downloading" => "Downloading game files", "installing" => "Preparing local files", "analysing" => "Preparing client",
-                "translating" => "Translating client", "compiling" => "Compiling runtime", "tools" => "Setting up tools", _ => "Ready"
-            };
+            var stage = state["stage"]?.GetValue<string>();
+            failedTask = stage == "error";
+            Stage = StageLabel(stage);
             Progress = (state["progress"]?.GetValue<double>() ?? 0) * 100;
             Activity = string.Join(Environment.NewLine, state["logs"]?.AsArray().Select(n => n?.GetValue<string>()) ?? []);
-            if (state["error"]?.GetValue<string>() is { } error) Notice = error;
+            // Shown once per failure: a dismissed notice stays closed until a task fails again.
+            if (state["error"]?.GetValue<string>() is { } error) { if (error != shownError) { shownError = error; Notice = error; } }
+            else shownError = null;
             Version = state["active"]?["build"]?.GetValue<string>() ?? "Not installed";
             if (Version.Length > 28) Version = Version[..28];
             if (state["plan"] is JsonObject plan)
@@ -306,6 +327,67 @@ public partial class MainViewModel : ObservableObject
         finally { polling = false; }
         return Task.CompletedTask;
     }
+
+    public static string StageLabel(string? stage) => stage switch
+    {
+        "checking" => "Checking for updates",
+        "downloading" or "installing" => "Downloading game files (step 1 of 3)",
+        "analysing" or "translating" => "Preparing NosTale for this computer (step 2 of 3)",
+        "tools" or "compiling" => "Building NosTale for this computer (step 3 of 3)",
+        _ => "Ready",
+    };
+
+    [RelayCommand] private void DismissNotice() => Notice = "";
+    [RelayCommand] private void ViewDetails() => CurrentPage = "activity";
+
+    [RelayCommand]
+    private void OpenLogsFolder()
+    {
+        if (Coordinator is null) return;
+        var folder = Coordinator.LogDirectory;
+        try
+        {
+            Directory.CreateDirectory(folder);
+            var opener = OperatingSystem.IsWindows() ? "explorer.exe" : OperatingSystem.IsMacOS() ? "open" : "xdg-open";
+            Process.Start(new ProcessStartInfo(opener) { ArgumentList = { folder }, UseShellExecute = false })?.Dispose();
+            ActivityStatus = "";
+        }
+        catch (Exception) { ActivityStatus = "The logs folder could not be opened. You can find it at " + folder; }
+    }
+
+    /// <summary>Tells the player when the game did not end the way they closed it, and keeps a full-screen switch made
+    /// in game (F11, Alt+Enter) for the next launch.</summary>
+    public async Task GameEndedAsync(string? failure, bool showDetails, bool? fullScreen)
+    {
+        if (fullScreen is { } full && Coordinator is not null)
+        {
+            try
+            {
+                await gameOptionsSave;
+                var options = await Coordinator.ReadGameOptionsAsync();
+                if (options.FullScreen != full) await Coordinator.SaveGameOptionsAsync(options with { FullScreen = full });
+                loadingGameOptions = true;
+                try { GameFullScreen = full; }
+                finally { loadingGameOptions = false; }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+            { Coordinator.Log("The full screen choice could not be kept: " + error.Message); }
+        }
+        if (failure is not null)
+        {
+            Coordinator?.Log("The game window closed after a failure: " + failure + ".");
+            Notice = GameFailureNotice(failure);
+        }
+        if (showDetails) CurrentPage = "activity";
+    }
+
+    public static string GameFailureNotice(string failure) => (failure switch
+    {
+        "start" => "NosTale could not start.",
+        "crash" => "NosTale stopped unexpectedly.",
+        _ when failure.StartsWith("exit ", StringComparison.Ordinal) => $"NosTale closed unexpectedly (exit code {failure[5..]}).",
+        _ => "NosTale closed unexpectedly.",
+    }) + " Open Activity to see what happened; Open logs folder there has the full log to share.";
 
     public static string FormatBytes(long bytes) => bytes >= 1024L * 1024 * 1024 ? $"{bytes / (1024d * 1024 * 1024):0.0} GB" : $"{bytes / (1024d * 1024):0.0} MB";
 
@@ -429,8 +511,35 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private Task CancelAsync() => ExecuteAsync(() => { Coordinator!.Cancel(); return Task.CompletedTask; });
 
+    private void SettingChanged()
+    {
+        if (!loadedSettings) return;
+        SettingsDirty = true;
+        SettingsStatus = "You have unsaved changes.";
+    }
+    partial void OnImportDirectoryChanged(string value) => SettingChanged();
+    partial void OnIdentityFileChanged(string value) => SettingChanged();
+    partial void OnInstallationIdChanged(string value) => SettingChanged();
+    partial void OnPrivateAuthUrlChanged(string value) => SettingChanged();
+    partial void OnPrivateServerHostChanged(string value) => SettingChanged();
+    partial void OnPrivatePortRemapChanged(string value) => SettingChanged();
+    partial void OnPacketLoggerChanged(bool value) => SettingChanged();
+    partial void OnPacketPluginChanged(string value) => SettingChanged();
+
     [RelayCommand]
-    private Task SaveSettingsAsync() => ExecuteAsync(async () =>
+    private async Task SaveSettingsAsync()
+    {
+        try
+        {
+            await SaveSettingsCoreAsync();
+            SettingsDirty = false;
+            SettingsStatus = "Saved. Changes apply the next time the game starts or updates.";
+            await RefreshAsync();
+        }
+        catch (Exception error) { SettingsStatus = "Not saved: " + error.Message; }
+    }
+
+    private async Task SaveSettingsCoreAsync()
     {
         Coordinator!.SaveSettings(new JsonObject
         {
@@ -441,8 +550,7 @@ public partial class MainViewModel : ObservableObject
             ["python"] = PythonPath, ["ghidra"] = GhidraPath, ["java"] = JavaPath, ["emcc"] = EmccPath,
         });
         await FlushGamePreferencesAsync();
-        Notice = "Settings saved. Launch options apply to the next game session; file and tool changes apply to the next preparation.";
-    });
+    }
 
     // --- Native Gameforge sign-in ---
     private GameforgeSignIn? signIn;

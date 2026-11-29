@@ -14,13 +14,14 @@
     <Style Selector="Button.nav.active"><Setter Property="Background" Value="#21332F" /><Setter Property="Foreground" Value="#C4E9D6" /></Style>
     <Style Selector="Button.mode"><Setter Property="Background" Value="#17272B" /><Setter Property="BorderBrush" Value="#526B67" /><Setter Property="FontSize" Value="12" /></Style>
     <Style Selector="Button.mode.active"><Setter Property="Background" Value="#B9E8CC" /><Setter Property="Foreground" Value="#16332B" /></Style>
-    <Style Selector="Button.subtle"><Setter Property="Background" Value="Transparent" /><Setter Property="BorderThickness" Value="0" /><Setter Property="Foreground" Value="#A1B4AD" /><Setter Property="Padding" Value="8,6" /><Setter Property="FontSize" Value="11" /></Style>
+    <Style Selector="Button.subtle"><Setter Property="Background" Value="Transparent" /><Setter Property="BorderThickness" Value="0" /><Setter Property="Foreground" Value="#A1B4AD" /><Setter Property="Padding" Value="8,6" /><Setter Property="FontSize" Value="12" /></Style>
     <Style Selector="Button.subtle:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#243A35" /></Style>
     <Style Selector="Button.news"><Setter Property="Background" Value="#B31B2B2D" /><Setter Property="BorderBrush" Value="#66718782" /><Setter Property="BorderThickness" Value="1" /><Setter Property="Padding" Value="15,13" /><Setter Property="CornerRadius" Value="12" /></Style>
     <Style Selector="Button.news:pointerover /template/ ContentPresenter"><Setter Property="Background" Value="#29413D" /></Style>
     <Style Selector="TextBox"><Setter Property="Background" Value="#172528" /><Setter Property="BorderBrush" Value="#364C4D" /><Setter Property="CornerRadius" Value="8" /><Setter Property="Padding" Value="12,11" /></Style>
     <Style Selector="TextBlock.muted"><Setter Property="Foreground" Value="#92A5A1" /></Style>
-    <Style Selector="TextBlock.eyebrow"><Setter Property="Foreground" Value="#9BB6AD" /><Setter Property="FontSize" Value="11" /><Setter Property="LetterSpacing" Value="2" /></Style>
+    <Style Selector="TextBlock.eyebrow"><Setter Property="Foreground" Value="#9BB6AD" /><Setter Property="FontSize" Value="12" /><Setter Property="LetterSpacing" Value="2" /></Style>
+    <Style Selector="TextBlock.unsaved"><Setter Property="Foreground" Value="#EDCB86" /></Style>
     <Style Selector="Border.card"><Setter Property="Background" Value="#1B2B2D" /><Setter Property="CornerRadius" Value="14" /><Setter Property="BorderBrush" Value="#314743" /><Setter Property="BorderThickness" Value="1" /></Style>
     <Style Selector="Border.notice"><Setter Property="Background" Value="#342F25" /><Setter Property="CornerRadius" Value="9" /><Setter Property="BorderBrush" Value="#665B40" /><Setter Property="BorderThickness" Value="1" /><Setter Property="TextElement.Foreground" Value="#EDDDB6" /></Style>
   </Application.Styles>

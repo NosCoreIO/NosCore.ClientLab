@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 const html=readFileSync(new URL('../../recomp/web/index.html',import.meta.url),'utf8');
 const source=html.slice(html.indexOf('  const requestedFps ='),html.indexOf('  function handleWorkerMessage('));
 function run(refresh,producer,target=60,seconds=2,jitter=0){
- const context=vm.createContext({URLSearchParams,location:{search:'?fps='+target},window:{},performance:{now:()=>context.now},requestAnimationFrame:()=>{},Int32Array,SharedArrayBuffer,Atomics,canvas:{width:1920,height:1080},bitmaps:{transferFromImageBitmap:()=>{}},frames:0,last:0,now:0,publishStats:()=>{},status:{},addEventListener:()=>{},ResizeObserver:class{observe(){}},HTMLIFrameElement:{prototype:{credentialless:true}}});
+ const context=vm.createContext({URLSearchParams,location:{search:'?fps='+target},window:{},performance:{now:()=>context.now},requestAnimationFrame:()=>{},Int32Array,SharedArrayBuffer,Atomics,canvas:{width:1920,height:1080},bitmaps:{transferFromImageBitmap:()=>{}},frames:0,last:0,now:0,publishStats:()=>{},shown:()=>{},status:{},addEventListener:()=>{},ResizeObserver:class{observe(){}},HTMLIFrameElement:{prototype:{credentialless:true}}});
  vm.runInContext(source+';shownCount=new Int32Array(new SharedArrayBuffer(4));globalThis.tick=()=>{if(queued.length<2&&now>=nextProduced){queued.push({width:1920,height:1080});produced++;nextProduced+=1000/producer;}showFrame(now);};',context);
  context.producer=producer;context.nextProduced=0;context.produced=0;
  let seed=7;const wobble=()=>{seed=(seed*1103515245+12345)%2147483648;return (seed/2147483648*2-1)*jitter;};
