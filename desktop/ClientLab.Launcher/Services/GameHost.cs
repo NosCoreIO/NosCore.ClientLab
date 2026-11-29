@@ -45,6 +45,7 @@ public sealed class GameHost : IAsyncDisposable
     private readonly Func<CancellationToken, Task<string>>? authCode;
     private readonly string userAgent;
     private CancellationTokenSource? loop;
+    private readonly IDisposable? hold;
 
     public string Url { get; }
 
@@ -87,6 +88,7 @@ public sealed class GameHost : IAsyncDisposable
                 log?.Invoke($"Packet plugin {plugin.Name} loaded from {Path.GetFullPath(pluginPath)}.");
             }
         }
+        hold = BuildStore.Hold(active);
     }
 
     public static async Task<GameHost> StartAsync(string root, JsonObject active, JsonObject settings, Action<string>? log = null, GameSettingsStore? gameSettings = null, GameHostOptions? options = null)
@@ -482,6 +484,7 @@ public sealed class GameHost : IAsyncDisposable
         if (plugin is not null) await plugin.DisposeAsync();
         packets?.Dispose();
         loop?.Dispose();
+        hold?.Dispose();
     }
 
     /// <summary>

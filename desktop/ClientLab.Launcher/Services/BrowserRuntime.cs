@@ -201,7 +201,8 @@ public static class BrowserRuntime
         catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException) { return false; }
     }
 
-    /// <summary>Removes the downloads of other Chromium versions. Launchers that still use one keep their own links.</summary>
+    /// <summary>Removes the downloads of other Chromium versions, and their locks. Launchers that still use one keep
+    /// their own links.</summary>
     private static void Prune(string cacheDirectory, string current)
     {
         foreach (var folder in Directory.EnumerateDirectories(cacheDirectory))
@@ -211,10 +212,15 @@ public static class BrowserRuntime
             try
             {
                 // A launcher still linking from that folder holds its lock: leave the folder to a later start.
-                using var held = new FileStream(folder + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                using var held = new FileStream(folder + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
                 Directory.Delete(folder, recursive: true);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+        foreach (var file in Directory.EnumerateFiles(cacheDirectory, "*.lock"))
+        {
+            var folder = file[..^".lock".Length];
+            if (Path.GetFileName(folder) != current && !Directory.Exists(folder)) DiskCleanup.TryRemoveLockFile(file);
         }
     }
 

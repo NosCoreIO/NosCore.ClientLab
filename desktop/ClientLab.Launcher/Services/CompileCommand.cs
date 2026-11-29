@@ -71,6 +71,8 @@ internal static class CompileCommand
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
         try
         {
+            // The launcher's own preparation prunes the shared compiler caches under this lease.
+            using var lease = await BuildWorkspace.AcquireLeaseAsync(dataDirectory, stop.Token);
             await build(app, stop.Token);
             return 0;
         }

@@ -60,6 +60,16 @@ internal static class BrowserRuntimeChecks
             Check(refused && !File.Exists(Path.Combine(tampered, "libcef.dll")) && !Directory.Exists(Path.Combine(cache, new string('b', 64))),
                 "A Chromium download with the wrong checksum was accepted.");
 
+            // Another Chromium's download goes with its lock, and so does the lock of a download that never completed.
+            var older = Path.Combine(cache, new string('c', 64));
+            Directory.CreateDirectory(older); await File.WriteAllTextAsync(older + ".lock", "");
+            var third = Path.Combine(root, "third");
+            Directory.CreateDirectory(third);
+            File.Copy(Path.Combine(launcher, BrowserRuntime.ManifestFile), Path.Combine(third, BrowserRuntime.ManifestFile));
+            await BrowserRuntime.PrepareAsync(third, cache, server, null, CancellationToken.None);
+            Check(!Directory.Exists(older) && Directory.GetFiles(cache, "*.lock").Select(Path.GetFileName).SequenceEqual([sha + ".lock"]),
+                "Chromium cleanup left other versions' locks behind.");
+
             // browser.json can only point at an HTTPS address and a plain file name.
             foreach (var bad in new[]
             {
