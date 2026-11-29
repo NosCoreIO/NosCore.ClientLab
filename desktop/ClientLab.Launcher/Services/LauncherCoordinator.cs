@@ -52,6 +52,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         foreach (var key in new[] { "import_dir", "identity_file", "installation_id", "python", "ghidra", "java", "emcc" })
             if (!settings.ContainsKey(key)) settings[key] = "";
         settings["provider"] ??= "gameforge";
+        settings["use_official_session"] ??= "true";
         settings["private_auth_url"] ??= "https://127.0.0.1:7001";
         settings["private_server_host"] ??= "";
         settings["private_port_remap"] ??= "";

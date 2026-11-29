@@ -83,6 +83,7 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private string javaPath = "";
     [ObservableProperty] private string emccPath = "";
     [ObservableProperty] private bool useGameforge = true;
+    [ObservableProperty] private bool useOfficialSession = true;
     [ObservableProperty] private bool gameMusic = true;
     [ObservableProperty] private bool gameSoundEffects = true;
     [ObservableProperty] private bool gameSpatialSound = true;
@@ -312,6 +313,7 @@ public partial class MainViewModel : ObservableObject
                 IdentityFile = settings["identity_file"]!.GetValue<string>();
                 InstallationId = settings["installation_id"]!.GetValue<string>();
                 UseGameforge = settings["provider"]!.GetValue<string>() == "gameforge";
+                UseOfficialSession = settings["use_official_session"]?.GetValue<string>() != "false";
                 PrivateAuthUrl = settings["private_auth_url"]!.GetValue<string>();
                 PrivateServerHost = settings["private_server_host"]!.GetValue<string>();
                 PrivatePortRemap = settings["private_port_remap"]!.GetValue<string>();
@@ -545,6 +547,7 @@ public partial class MainViewModel : ObservableObject
         {
             ["import_dir"] = ImportDirectory, ["identity_file"] = IdentityFile,
             ["installation_id"] = InstallationId, ["provider"] = UseGameforge ? "gameforge" : "noscore",
+            ["use_official_session"] = UseOfficialSession ? "true" : "false",
             ["private_auth_url"] = PrivateAuthUrl, ["private_server_host"] = PrivateServerHost, ["private_port_remap"] = PrivatePortRemap,
             ["packet_logger"] = PacketLogger ? "true" : "false", ["packet_plugin"] = PacketPlugin,
             ["python"] = PythonPath, ["ghidra"] = GhidraPath, ["java"] = JavaPath, ["emcc"] = EmccPath,
@@ -753,6 +756,40 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    /// <summary>Imports the signed-in session from the official Gameforge client so ClientLab resumes without a password
+    /// or CAPTCHA. On success <see cref="SelectAccount"/> persists the session to our own vault, so later starts resume
+    /// from ours first. On any failure it falls through to the password path silently; the token is never surfaced.</summary>
+    private async Task<bool> ResumeOfficialClientSessionAsync(int generation)
+    {
+        if (!UseGameforge || !UseOfficialSession || SignedIn) return false;
+        string? token;
+        try { token = await Task.Run(GameforgeOfficialClientSession.TryReadToken); }
+        catch (Exception) { return false; }
+        if (token is null || Superseded(generation)) return false;
+        GameforgeSignIn? current = null;
+        try
+        {
+            current = CreateSignIn();
+            // The official client's session carries no saved user agent, so the identity browser must supply one.
+            if (deferredIdentity is { } identity) await identity.StartAsync();
+            await current.ResumeAsync(token);
+            if (Superseded(generation) || current != signIn) return false;
+            RefreshSignIn();
+            var account = SignInAccounts.FirstOrDefault(item => item.Id == rememberedAccountId) ?? (SignInAccounts.Count == 1 ? SignInAccounts[0] : null);
+            if (account is not null) SelectAccount(account.Id);
+            else SignInVisible = true;
+            return true;
+        }
+        catch (Exception)
+        {
+            // Nothing of ours to forget here, and the token must never reach a notice or log.
+            if (Superseded(generation)) return false;
+            if (current is not null && current == signIn) { signIn.Dispose(); signIn = null; deferredIdentity = null; }
+            RefreshSignIn();
+            return false;
+        }
+    }
+
     private async Task KeepSessionAsync()
     {
         if (sessionStore is not { } store || signIn?.SessionToken is not { } token || selectedAccountId is not { } account) return;
@@ -886,6 +923,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (!UseGameforge) return;
         if (await ResumeSessionAsync(generation) || Superseded(generation)) return;
+        if (await ResumeOfficialClientSessionAsync(generation) || Superseded(generation)) return;
         // A password Gameforge refused is not tried again until the player signs in with it.
         if (SignedIn || savedPasswordRefused || string.IsNullOrWhiteSpace(SignInEmail) || string.IsNullOrEmpty(SignInPassword)) return;
         try { CreateSignIn(); }
