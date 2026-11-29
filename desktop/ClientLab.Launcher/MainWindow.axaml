@@ -117,7 +117,7 @@
                   <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
                     <Border Background="#294C41" Width="38" Height="38" CornerRadius="19"><TextBlock Text="✓" Foreground="#B9E8CC" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="17" /></Border>
                     <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center"><TextBlock Text="{Binding SignedInAs}" FontWeight="SemiBold" FontSize="14" /><TextBlock Text="Ready for your adventure" Classes="muted" FontSize="11" /></StackPanel>
-                    <Button Grid.Column="2" Classes="subtle" Content="Sign out" Command="{Binding SignOutCommand}" IsEnabled="{Binding CanCheck}" />
+                    <Button Grid.Column="2" Classes="subtle" Content="Sign out" Command="{Binding SignOutCommand}" IsEnabled="{Binding CanSignOut}" />
                   </Grid>
                 </Border>
                 <StackPanel Spacing="7" IsVisible="{Binding ShowGameAccountPicker}">

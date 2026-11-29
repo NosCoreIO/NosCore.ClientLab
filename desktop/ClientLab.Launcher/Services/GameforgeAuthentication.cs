@@ -15,6 +15,9 @@ public sealed class GameforgeAuthentication : IDisposable
     private readonly string identityFile;
     private readonly IGameforgeIdentity? identityProvider;
     public string InstallationId => installation;
+    /// <summary>Keeps password sign-ins, like resumed ones, for as long as Gameforge accepts their token.</summary>
+    public bool RetainSessions { get; init; }
+    public TimeProvider Clock { get; init; } = TimeProvider.System;
     private readonly ConcurrentDictionary<string, LoginSession> sessions = new();
     private readonly ConcurrentDictionary<string, Challenge> challenges = new();
     private sealed record LoginSession(string Token, JsonArray Accounts, DateTimeOffset Created)
@@ -49,6 +52,14 @@ public sealed class GameforgeAuthentication : IDisposable
     public sealed class GameforgeException(int status, JsonNode? body, string? challengeId = null, string operation = "sign-in", string? requestId = null) : Exception($"Gameforge {operation} returned HTTP {status}.")
     { public int Status { get; } = status; public JsonNode? Body { get; } = body; public string? ChallengeId { get; } = challengeId; public string Operation { get; } = operation; public string? RequestId { get; } = requestId; }
 
+    /// <summary>Whether Gameforge refused the email and password themselves, rather than asking for a check.</summary>
+    public static bool RefusesCredentials(GameforgeException error)
+    {
+        if (error.Operation != "sign-in") return false;
+        var types = (error.Body?["errorTypes"] as JsonArray)?.Select(type => type?.ToString() ?? "").ToArray() ?? [];
+        return types.Contains("CREDENTIALS_INVALID") || (error.Status == 403 && !types.Any(type => type.Contains("OTP") || type.Contains("CHALLENGE")));
+    }
+
     private static string? RequestIdOf(HttpResponseMessage response) =>
         response.Headers.TryGetValues("X-Request-ID", out var values) ? values.FirstOrDefault() : null;
 
@@ -78,7 +89,7 @@ public sealed class GameforgeAuthentication : IDisposable
 
     private void Expire()
     {
-        var cutoff = DateTimeOffset.UtcNow.AddMinutes(-15);
+        var cutoff = Clock.GetUtcNow().AddMinutes(-15);
         // A session kept for repeated Play lives as long as Gameforge accepts its token.
         foreach (var item in sessions.Where(item => !item.Value.Retained && item.Value.Created < cutoff)) sessions.TryRemove(item.Key, out _);
         foreach (var item in challenges.Where(item => item.Value.Created < cutoff)) challenges.TryRemove(item.Key, out _);
@@ -95,7 +106,7 @@ public sealed class GameforgeAuthentication : IDisposable
         {
             var result = await RequestAsync("v2/authProviders/credentials/sessions", userAgent, HttpMethod.Post, credentials);
             var token = result["token"]?.GetValue<string>() ?? throw new InvalidOperationException("Gameforge did not return a session token.");
-            var opened = await OpenSessionAsync(token, userAgent, retained: false);
+            var opened = await OpenSessionAsync(token, userAgent, retained: RetainSessions);
             if (flow is not null) challenges.TryRemove(flow, out _);
             return opened;
         }
@@ -107,7 +118,7 @@ public sealed class GameforgeAuthentication : IDisposable
                 flow ??= Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
                 var type = types.Contains("OTP_REQUIRED") ? "otp" : "captcha";
                 if (type == "captcha" && string.IsNullOrEmpty(error.ChallengeId)) throw;
-                var pending = new Challenge(email, password, type, error.ChallengeId, userAgent, DateTimeOffset.UtcNow) { OtpCode = payload["otpCode"]?.GetValue<string>() };
+                var pending = new Challenge(email, password, type, error.ChallengeId, userAgent, Clock.GetUtcNow()) { OtpCode = payload["otpCode"]?.GetValue<string>() };
                 challenges[flow] = pending;
                 var challenge = new JsonObject { ["challenge"] = type, ["flowId"] = flow };
                 if (type == "captcha")
@@ -158,7 +169,7 @@ public sealed class GameforgeAuthentication : IDisposable
             }
         if (accounts.Count == 0) throw new InvalidOperationException("No linked NosTale accounts were returned.");
         var idSession = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        sessions[idSession] = new(token, accounts, DateTimeOffset.UtcNow) { Retained = retained };
+        sessions[idSession] = new(token, accounts, Clock.GetUtcNow()) { Retained = retained };
         return new JsonObject { ["sessionId"] = idSession, ["accounts"] = accounts.DeepClone() };
     }
 
