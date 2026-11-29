@@ -125,8 +125,9 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     questWindow: 'A1 ?? ?? ?? ?? 8B 00 8B 80 ?? ?? ?? ?? E8 ?? ?? ?? ?? 80 3D ?? ?? ?? ?? 00 75 12 80 3D',
     // A click on a quest of the panel: (panel, index).
     questSelect: '53 56 57 55 8B F2 8B D8 8B C3 E8 ?? ?? ?? ?? 83 FE FF 0F 8E ?? ?? ?? ?? 33 C0 8A 83 B0 00 00 00 3B F0',
-    // The panel's Reward button: asks to confirm, and the Yes of that box sends qt 4 with the selected quest's slot.
-    questReward: '53 56 8B D8 8B 83 F8 04 00 00 83 F8 FF 0F 8E ?? ?? ?? ?? 80 BB B0 00 00 00 00 0F 86',
+    // The panel's quest button: for a quest the client counts as done it asks to collect the reward (Yes sends qt 4
+    // <slot>), otherwise to give the quest up (Yes sends qt 3 <slot>); slot 5 only ever offers the reward.
+    questButton: '53 56 8B D8 8B 83 F8 04 00 00 83 F8 FF 0F 8E ?? ?? ?? ?? 80 BB B0 00 00 00 00 0F 86',
   };
   let api = null;
   function resolve() {
@@ -153,7 +154,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       timeSpaceWindow: global(SIG.timeSpaceWindow), timeSpaceButton: scan(SIG.timeSpaceButton),
       questWindow: global(SIG.questWindow),
       questPanel: (() => { const site = scan(SIG.questWindow); return site ? u32(site + 9) : 0; })(),
-      questSelect: scan(SIG.questSelect), questReward: scan(SIG.questReward),
+      questSelect: scan(SIG.questSelect), questButton: scan(SIG.questButton),
     };
     return api;
   }
@@ -581,9 +582,10 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
   };
 
   // The talk window shows its text a page at a time; End Dialogue and the other lines appear on the last page.
+  // +0xfc counts one more than the pages shown.
   const TALK_PAGES = { count: 0xfc, page: 0x100 };
   const TALK_BUTTON = { next: 2, last: 3 };
-  const talkPages = (w) => ({ page: i32(w + TALK_PAGES.page) + 1, pages: i32(w + TALK_PAGES.count) });
+  const talkPages = (w) => ({ page: i32(w + TALK_PAGES.page) + 1, pages: Math.max(i32(w + TALK_PAGES.count) - 1, 1) });
   function talkPage({ last }) {
     if (!npcDialogOpen()) throw new Error('no NPC talk window is open');
     const w = obj('npcDialog'), before = talkPages(w);
@@ -603,7 +605,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
 
   // The quest panel: a count byte at +0xb0, then one 0x4e-byte record per quest from +0xb1 (slot, quest id), and the
   // selected index at +0x4f8.
-  const QUEST_REWARD_TAG = 2;
+  const QUEST_BUTTON_TAG = 2;
   const QUEST = { count: 0xb0, first: 0xb1, size: 0x4e, slot: 0x00, id: 0x04, selected: 0x4f8 };
   const questPanel = () => {
     const holder = obj('questWindow'), offset = resolve().questPanel;
@@ -617,13 +619,13 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     }
     return out;
   }
-  function questReward({ slot, quest }) {
+  function questButton({ slot, quest }) {
     const w = questPanel(), list = quests();
     const pick = need(list.find((q) => (quest !== undefined && quest !== null ? q.quest === quest : q.slot === slot)),
       `no quest ${quest ?? `in slot ${slot}`}; the panel holds ${list.map((q) => `${q.quest} (slot ${q.slot})`).join(', ') || 'none'}`);
     call(need(resolve().questSelect, 'quest selection code not found in this build'), w, pick.index);
     if (i32(w + QUEST.selected) !== pick.index) throw new Error(`the client did not select quest ${pick.quest}`);
-    press(w, resolve().questReward, QUEST_REWARD_TAG, 'Reward');
+    press(w, resolve().questButton, QUEST_BUTTON_TAG, 'Reward / Give up');
     return { quest: pick.quest, slot: pick.slot, dialogs: dialogs() };
   }
 
@@ -647,7 +649,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       case 'time_space_window': return { open: timeSpaceOpen() };
       case 'time_space_start': return timeSpaceStart(req);
       case 'quests': return quests();
-      case 'quest_reward': return questReward(req);
+      case 'quest_button': return questButton(req);
       case 'api': return Object.fromEntries(Object.entries(resolve()).map(([k, v]) => [k, v >>> 0]));
       case 'read': {
         const n = Math.min(req.length >>> 0, 1 << 20);
