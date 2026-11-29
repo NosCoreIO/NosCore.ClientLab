@@ -12,10 +12,12 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        LoadExitDependencies();
         var cache = LauncherUpdate.CacheDirectory;
         var self = Environment.ProcessPath ?? "";
         var runtime = RuntimeInformation.RuntimeIdentifier;
         var version = OwnVersion();
+        FileStream? running = null;
         try
         {
             if (self.Length > 0 && args is not ["--verify-payload"])
@@ -24,6 +26,7 @@ internal static class Program
                 // A launcher downloaded earlier is applied before anything starts, so the player always runs the newest.
                 if (Environment.GetEnvironmentVariable("CLIENTLAB_UPDATED") != "1" && TryApplyUpdate(cache, self, version, runtime))
                     return await RunAsync(self, args, new() { ["CLIENTLAB_UPDATED"] = "1" });
+                running = await HoldExecutableAsync(cache, self);
             }
             using var payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("LauncherPayload.tar.br")
                 ?? throw new InvalidDataException("The launcher payload is missing. Download a complete release.");
@@ -46,7 +49,9 @@ internal static class Program
             // The launcher asks for a restart once it has staged a newer version: swap, then start the new bootstrap.
             if (exitCode == LauncherUpdate.RestartExitCode && self.Length > 0)
             {
-                // Reopen even when the swap is impossible (read-only install): the player asked for a restart, not an exit.
+                // Reopen even when the swap is impossible (read-only install, or another instance still running it): the
+                // player asked for a restart, not an exit.
+                running?.Dispose(); running = null;
                 TryApplyUpdate(cache, self, version, runtime);
                 StartDetached(self, args);
                 return 0;
@@ -61,6 +66,30 @@ internal static class Program
             if (OperatingSystem.IsWindows()) MessageBox(IntPtr.Zero, message, "ClientLab", 0x10);
             return 1;
         }
+        finally { running?.Dispose(); }
+    }
+
+    /// <summary>Loads what waiting for the launcher and exiting need up front: by then this executable may have been
+    /// moved aside by an update (LauncherUpdate.Apply), and a late load from its single-file bundle has failed there,
+    /// losing the launcher's exit code.</summary>
+    private static void LoadExitDependencies()
+    {
+        using var current = Process.GetCurrentProcess();
+        current.Refresh();
+        _ = typeof(System.Collections.ReadOnlyCollectionBase).TypeHandle;
+        _ = Console.Error;
+    }
+
+    private static async Task<FileStream?> HoldExecutableAsync(string cache, string self)
+    {
+        // Another bootstrap swapping in an update holds the lock for a moment; running without it beats not starting.
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            try { if (LauncherUpdate.LockExecutable(cache, self, exclusive: false) is { } held) return held; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
+            await Task.Delay(200);
+        }
+        return null;
     }
 
     private static string OwnVersion()
@@ -76,7 +105,8 @@ internal static class Program
         {
             var updates = LauncherUpdate.UpdatesDirectory(cache);
             if (LauncherUpdate.FindStaged(updates, version, runtime) is not { } staged) return false;
-            if (!LauncherUpdate.Apply(updates, staged, self)) return false;
+            using var exclusive = LauncherUpdate.LockExecutable(cache, self, exclusive: true);
+            if (exclusive is null || !LauncherUpdate.Apply(updates, staged, self)) return false;
             ResealAppBundle(self);
             return true;
         }
@@ -110,9 +140,19 @@ internal static class Program
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = workingDirectory ?? Path.GetDirectoryName(executable)! };
         foreach (var argument in args) start.ArgumentList.Add(argument);
         foreach (var (key, value) in environment) start.Environment[key] = value;
-        using var child = Process.Start(start) ?? throw new IOException("Could not start the launcher.");
-        await child.WaitForExitAsync();
-        return child.ExitCode;
+        var child = Process.Start(start) ?? throw new IOException("Could not start the launcher.");
+        int exitCode;
+        try
+        {
+            await child.WaitForExitAsync();
+            exitCode = child.ExitCode;
+        }
+        finally
+        {
+            // The exit code (a restart request among them) matters more than releasing the handle cleanly.
+            try { child.Dispose(); } catch (Exception) { }
+        }
+        return exitCode;
     }
 
     private static void StartDetached(string executable, string[] args)
@@ -120,7 +160,8 @@ internal static class Program
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(executable)! };
         foreach (var argument in args) start.ArgumentList.Add(argument);
         start.Environment["CLIENTLAB_UPDATED"] = "1";
-        Process.Start(start)?.Dispose();
+        var process = Process.Start(start);
+        try { process?.Dispose(); } catch (Exception) { }
     }
 
     /// <summary>Each release extracts to its own folder (a few hundred MB with Chromium). Keep the current one and the
