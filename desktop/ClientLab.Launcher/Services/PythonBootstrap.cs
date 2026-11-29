@@ -27,7 +27,7 @@ internal static class PythonBootstrap
         if (!url.StartsWith("https://github.com/astral-sh/python-build-standalone/", StringComparison.Ordinal))
             throw new InvalidOperationException("Unexpected Python download source.");
         var archive = Path.Combine(tools, "python-download.tar.gz");
-        progress("Downloading the private build runtime…");
+        progress("Downloading the game build tools (first time only)…");
         using (var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead))
         {
             response.EnsureSuccessStatusCode();
@@ -41,7 +41,7 @@ internal static class PythonBootstrap
             var actual = Convert.ToHexStringLower(await SHA256.HashDataAsync(input));
             if (actual != digest[7..]) throw new InvalidOperationException("Python package checksum mismatch.");
         }
-        progress("Preparing the private build runtime…");
+        progress("Setting up the game build tools (first time only)…");
         await using (var file = File.OpenRead(archive))
         await using (var gzip = new GZipStream(file, CompressionMode.Decompress))
             await TarFile.ExtractToDirectoryAsync(gzip, tools, overwriteFiles: false);

@@ -40,10 +40,24 @@ internal static class AuthFlowChecks
             catch (GameforgeAuthentication.SessionExpiredException) { }
         Check(persistentServer.Codes == 2, "A code was requested with an expired Gameforge token.");
         var refusingIdentity = new Identity(); var refusing = new Server(refusingIdentity) { RefuseCode = true };
-        using var refused = new GameforgeSignIn(new JsonObject(), refusingIdentity, refusing);
+        var refusalLog = new List<string>();
+        using var refused = new GameforgeSignIn(new JsonObject(), refusingIdentity, refusing) { Log = refusalLog.Add };
         await refused.SignInAsync("test@example.invalid", "mock-only");
         try { await refused.ChooseAccountAsync(Server.Account); throw new Exception("A refused launch code launched."); }
-        catch (InvalidOperationException error) when (error.Message.Contains("Not allowed to create code") && error.Message.Contains("Request mock-request.") && error.Message.Contains("official Gameforge Client")) { }
+        catch (InvalidOperationException error) when (error.Message.Contains("official Gameforge Client") && !error.Message.Contains("HTTP") && !error.Message.Contains('{')) { }
+        Check(refusalLog.Count == 1 && refusalLog[0].Contains("Not allowed to create code") && refusalLog[0].Contains("Request mock-request.") && refusalLog[0].Contains("HTTP 403"),
+            "Gameforge's raw refusal was not kept for the Activity log.");
+        static string? Plain(Exception error) => GameforgeSignIn.PlainMessage(error);
+        GameforgeAuthentication.GameforgeException Refusal(int status, string operation) => new(status, JsonNode.Parse("""{"error":"x"}"""), operation: operation, requestId: "r");
+        Check(Plain(Refusal(403, "sign-in"))!.Contains("email address and password") && Plain(Refusal(401, "sign-in"))!.Contains("email address and password"),
+            "A refused password did not read as a wrong email or password.");
+        Check(Plain(Refusal(429, "sign-in"))!.Contains("too many") && Plain(Refusal(503, "user/me"))!.Contains("servers"), "Rate limiting or a Gameforge outage read as a raw error.");
+        Check(Plain(Refusal(403, "auth/iovation"))!.Contains("verify this device"), "Refused device verification read as a wrong password.");
+        Check(Plain(new HttpRequestException("No such host is known."))!.Contains("internet connection") &&
+              Plain(new TaskCanceledException("The operation has timed out."))!.Contains("too long") && Plain(new TimeoutException())!.Contains("too long"),
+            "Network failures and timeouts were not turned into plain sentences.");
+        Check(Plain(new GameforgeAuthentication.SessionExpiredException()) is null && Plain(new InvalidOperationException("Choose one of the four CAPTCHA images.")) is null,
+            "Errors that already read plainly were rewritten.");
 
         var keptIdentity = new Identity(); var keptServer = new Server(keptIdentity);
         string kept;
@@ -67,6 +81,7 @@ internal static class AuthFlowChecks
         await KeptSignInChecksAsync();
         Console.WriteLine("PASS: official identity provider is shared through sign-in and account-bound launch, failed verification stops code creation, and consumed sessions cannot be reused.");
         Console.WriteLine("PASS: trusted launcher sign-in survives issuing a code and performs fresh verification for each subsequent launch; a rejected token reports an expired sign-in.");
+        Console.WriteLine("PASS: Gameforge refusals, rate limits, outages, network failures and timeouts read as plain sentences, with Gameforge's raw answer kept for the Activity log.");
         Console.WriteLine("PASS: a kept Gameforge token restores the sign-in after a restart without the password, and a revoked one asks to sign in again.");
     }
 

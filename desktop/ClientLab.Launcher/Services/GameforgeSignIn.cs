@@ -66,28 +66,56 @@ public sealed class GameforgeSignIn : IDisposable
         Stage = SignInStage.Ready;
     });
 
+    /// <summary>Receives what Gameforge actually answered (status, body, request id) when a step fails; the player
+    /// sees a plain sentence instead.</summary>
+    public Action<string>? Log { get; init; }
+
     private async Task StepAsync(Func<Task> step)
     {
         try { await step(); }
-        catch (GameforgeAuthentication.GameforgeException error)
+        catch (Exception error) when (PlainMessage(error) is { } message)
         {
-            var message = error.Operation switch
-            {
-                "auth/iovation" => "Gameforge rejected device verification",
-                "auth/thin/codes" => "Gameforge refused to issue a game launch code",
-                _ => "Gameforge " + error.Operation + " failed"
-            };
-            // Gameforge's response body is the only clue to why a request was refused; keep it visible.
-            var detail = error.Body?.ToJsonString() is { Length: > 2 } body ? " " + body[..Math.Min(400, body.Length)] : "";
-            var request = error.RequestId is { Length: > 0 } id ? $" Request {id}." : "";
-            if (GameforgeAuthentication.RefusesCredentials(error))
-                throw new CredentialsRefusedException($"Gameforge refused this email and password (HTTP {error.Status}).{request}", error);
-            // Gameforge refuses launch codes to an account that has never been started from its own client.
-            var hint = ((error.Body as JsonObject)?["error"] as JsonObject)?["message"]?.ToString() == "Not allowed to create code"
-                ? " Launch NosTale once from the official Gameforge Client with this account, then try again."
-                : "";
-            throw new InvalidOperationException($"{message} (HTTP {error.Status}).{detail}{request}{hint}", error);
+            Log?.Invoke("Gameforge sign-in: " + Details(error));
+            if (error is GameforgeAuthentication.GameforgeException failed && GameforgeAuthentication.RefusesCredentials(failed))
+                throw new CredentialsRefusedException(message, error);
+            throw new InvalidOperationException(message, error);
         }
+    }
+
+    /// <summary>The sentence shown to the player for a failed Gameforge request, or null for errors that already read
+    /// plainly (they keep their own message).</summary>
+    public static string? PlainMessage(Exception error) => error switch
+    {
+        GameforgeAuthentication.SessionExpiredException => null,
+        GameforgeAuthentication.GameforgeException failed => GameforgeMessage(failed),
+        HttpRequestException => "ClientLab could not reach Gameforge. Check your internet connection, then try again.",
+        TaskCanceledException or TimeoutException => "Gameforge took too long to answer. Check your internet connection, then try again.",
+        _ => null,
+    };
+
+    private static string GameforgeMessage(GameforgeAuthentication.GameforgeException error)
+    {
+        // Gameforge refuses launch codes to an account that has never been started from its own client.
+        if (((error.Body as JsonObject)?["error"] as JsonObject)?["message"]?.ToString() == "Not allowed to create code")
+            return "Gameforge would not start the game for this account yet. Launch NosTale once from the official Gameforge Client with this account, then try again.";
+        return (error.Status, error.Operation) switch
+        {
+            (429, _) => "Gameforge has seen too many sign-in attempts. Wait a few minutes, then try again.",
+            (>= 500, _) => "Gameforge's servers are having trouble right now. Try again in a few minutes.",
+            (_, "auth/iovation") => "Gameforge could not verify this device. Wait a moment, then try again.",
+            (_, "auth/thin/codes") => "Gameforge would not start the game for this account. Try again, or sign out and sign in again.",
+            (401 or 403, "sign-in") => "Gameforge did not accept this email address and password. Check them, then try again.",
+            (401 or 403, _) => "Gameforge ended this sign-in. Sign in again.",
+            _ => $"Gameforge could not complete the sign-in (error {error.Status}). Try again in a few minutes.",
+        };
+    }
+
+    private static string Details(Exception error)
+    {
+        if (error is not GameforgeAuthentication.GameforgeException failed) return error.GetType().Name + ": " + error.Message;
+        var body = failed.Body?.ToJsonString() is { Length: > 2 } json ? " " + json[..Math.Min(400, json.Length)] : "";
+        var request = failed.RequestId is { Length: > 0 } id ? $" Request {id}." : "";
+        return $"{failed.Operation} returned HTTP {failed.Status}.{body}{request}";
     }
 
     private async Task<string> BlackboxAsync() => await identity.CreateAsync(http);
