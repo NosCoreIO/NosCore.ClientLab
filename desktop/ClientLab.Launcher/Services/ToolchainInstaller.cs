@@ -14,20 +14,20 @@ public static class ToolchainInstaller
         var tools = Path.Combine(directory, "tools"); Directory.CreateDirectory(tools);
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(20) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("NosCore.ClientLab/0.1");
-        app.Status("tools", "Setting up the compiler's private runtime…");
+        app.Status("tools", "Getting the tools ClientLab needs to build NosTale (first time only)…");
         var python = await PythonBootstrap.EnsureAsync(directory, text => app.Status("tools", text));
         token.ThrowIfCancellationRequested();
         var sdk = Path.Combine(tools, "emsdk-" + EmsdkVersion);
         if (!File.Exists(Path.Combine(sdk, CompleteMarker)))
         {
-            app.Status("tools", "Installing the WebAssembly compiler…");
+            app.Status("tools", "Downloading the game build tools (first time only)…");
             var archive = Path.Combine(tools, "emsdk.zip");
             await DownloadAsync(http, $"https://github.com/emscripten-core/emsdk/archive/refs/tags/{EmsdkVersion}.zip", archive, null, app, token);
             await InstallScriptsAsync(archive, tools, sdk, token);
             File.Delete(archive);
         }
         var environment = new Dictionary<string, string> { ["EMSDK_PYTHON"] = python };
-        app.Status("tools", "Preparing the WebAssembly compiler…");
+        app.Status("tools", "Setting up the game build tools (first time only)…");
         await app.RunAsync(python, [Path.Combine(sdk, "emsdk.py"), "install", EmsdkVersion], token, environment);
         await app.RunAsync(python, [Path.Combine(sdk, "emsdk.py"), "activate", EmsdkVersion], token, environment);
         var wrapper = Path.Combine(tools, OperatingSystem.IsWindows() ? "emcc.cmd" : "emcc");
