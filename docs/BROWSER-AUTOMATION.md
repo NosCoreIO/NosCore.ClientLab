@@ -38,6 +38,32 @@ Host/Sec-Fetch-Site/Origin checks, while other sites' requests are refused.
 Game options the page saves (Config.ini) go to the data folder, as in the desktop window. On Windows the executable
 attaches to the terminal that started it, so its output shows there.
 
+## Preparing a game without the window (`--prepare`)
+
+`--prepare` runs the launcher's Prepare step from a terminal: it brings the data folder's game to the current official
+client (files `--game` already has are copied instead of downloaded), recompiles it from the committed
+`symbols/<md5>/` with the seeds the launcher derives itself, compiles the runtime, and makes it the data folder's
+active build. It prints `CLIENTLAB_RUNTIME=<folder>` and `CLIENTLAB_GAME=<folder>` when done, and exits non-zero with
+the reason otherwise. A second run with an unchanged client reuses the build and returns at once.
+
+```bash
+ClientLab --prepare --data-dir ~/clientlab-data [--game <existing install>] [--emcc <path to emcc>]
+ClientLab --serve --data-dir ~/clientlab-data --user <account> --password <password> --auth-url http://127.0.0.1:7001 \
+    --host 127.0.0.1 --port 8090
+```
+
+`--emcc` uses that Emscripten instead of letting the launcher fetch its own tools, which a machine behind a proxy may
+not reach. On a fresh Linux machine, the whole route from nothing to a served client is:
+
+```bash
+git clone --depth 1 https://github.com/emscripten-core/emsdk.git && emsdk/emsdk install latest && emsdk/emsdk activate latest
+dotnet build desktop/ClientLab.Launcher -c Release
+dotnet desktop/ClientLab.Launcher/bin/Release/net10.0/ClientLab.dll --prepare --data-dir ~/clientlab-data \
+    --emcc "$PWD/emsdk/upstream/emscripten/emcc"
+```
+
+`--host 127.0.0.1` matters for a local NosCore: without it the client dials the address the login server hands out.
+
 ## Browser launcher
 
 The browser launcher uses the desktop launcher's C# coordinator, authentication state
@@ -157,7 +183,8 @@ claude mcp add clientlab -- node /path/to/NosCore.ClientLab/recomp/web/mcp.mjs -
 `enter_world` picks the first server and channel and the character slot; the other tools then work on the character
 in the world. On another server's character select, pass `slot` (or start the MCP with `--slot x,y`) as the
 character's position on a screenshot. `screenshot` returns its size, and `click` and `slot` take that screenshot's
-pixel coordinates, whatever the window size.
+pixel coordinates, whatever the window size. `screenshot` with `save` also writes the PNG to a file, and
+`before_after` puts two saved screenshots side by side under captions in one PNG, ready for a pull request.
 
 The launcher serves the web files built into it, extracted under `%LOCALAPPDATA%\NosCore.ClientLab\sources\<hash>`;
 a rebuilt launcher extracts a new copy. To try edits to `recomp/web` without rebuilding, start it with
