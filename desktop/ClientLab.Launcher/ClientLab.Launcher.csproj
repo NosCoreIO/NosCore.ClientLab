@@ -53,4 +53,20 @@
     <!-- The runtime module prebuilt by the release workflow (the build-host command); absent in local builds, which compile it. -->
     <EmbeddedResource Include="Prebuilt/host/*" LogicalName="Prebuilt/host/%(Filename)%(Extension)" />
   </ItemGroup>
+  <!-- The embedded sources' fingerprint names the folder they unpack to (SourceAssets): computed here, not on every start. -->
+  <Target Name="SourceAssetsFingerprint" BeforeTargets="GetAssemblyAttributes">
+    <ItemGroup>
+      <_SourceAsset Include="@(EmbeddedResource)" Condition="$([System.String]::Copy('%(EmbeddedResource.LogicalName)').StartsWith('Source/'))" />
+    </ItemGroup>
+    <GetFileHash Files="@(_SourceAsset)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_SourceAssetHash" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(IntermediateOutputPath)source-assets.txt" Lines="@(_SourceAssetHash->'%(LogicalName) %(FileHash)')" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <GetFileHash Files="$(IntermediateOutputPath)source-assets.txt" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="_SourceAssetsFingerprint" />
+    </GetFileHash>
+    <ItemGroup>
+      <AssemblyMetadata Include="SourceAssetsFingerprint" Value="$(_SourceAssetsFingerprint)" />
+    </ItemGroup>
+  </Target>
 </Project>

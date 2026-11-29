@@ -22,6 +22,9 @@ public sealed class LauncherCoordinator : IAsyncDisposable
     private string? launchCode;
     private string? launchInstallationId;
     private Task? updateLoop;
+    private Task? cleanup;
+    private bool working, quiet, unattended;
+    private readonly Dictionary<string, (long Length, DateTime Modified, string Sha256, string Md5)> hashes = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource stopping = new();
     /// <summary>How often an open launcher looks for a new client or a newly published analysis for it.</summary>
     public TimeSpan UpdateInterval { get; init; } = TimeSpan.FromMinutes(20);
@@ -112,8 +115,8 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         Logged?.Invoke(text);
     }
     public void Status(string stage, string message, double progress = 0)
-    { lock (gate) { state["stage"] = stage; state["message"] = message; state["progress"] = progress; } }
-    public void Progress(double progress) { lock (gate) state["progress"] = progress; }
+    { lock (gate) { if (quiet) return; state["stage"] = stage; state["message"] = message; state["progress"] = progress; } }
+    public void Progress(double progress) { lock (gate) if (!quiet) state["progress"] = progress; }
     public Task<GameOptions> ReadGameOptionsAsync()
     {
         var snapshot = Snapshot();
@@ -147,10 +150,23 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         if (action is not ("check" or "prepare" or "tools" or "startup")) throw new InvalidOperationException("Unknown task.");
         lock (gate)
         {
-            if (action == "startup") updateLoop ??= Task.Run(() => KeepUpdatedAsync(stopping.Token));
+            if (action == "startup")
+            {
+                updateLoop ??= Task.Run(() => KeepUpdatedAsync(stopping.Token));
+                cleanup ??= Task.Run(() => DataCleanup.Run(directory, root, Log));
+            }
             if (stopping.IsCancellationRequested) throw new InvalidOperationException("ClientLab is closing.");
-            if (state["busy"]!.GetValue<bool>() || game is not null) throw new InvalidOperationException("Finish the current task or close the game first.");
-            state["busy"] = true; state["error"] = null;
+            if (!background && action == "startup" && working && unattended)
+            {
+                // The player asked for the check a background one is already making: show that one.
+                quiet = false; unattended = false; state["busy"] = true; state["error"] = null;
+                state["stage"] = "checking"; state["message"] = "Checking for updates…"; state["progress"] = 0d;
+                return;
+            }
+            if (working || game is not null) throw new InvalidOperationException("Finish the current task or close the game first.");
+            // A background check stays out of sight (Play stays available) until it finds work to do: BeginWork.
+            working = true; quiet = unattended = background;
+            state["busy"] = !background; state["error"] = null;
             cancellation = new CancellationTokenSource(); var token = cancellation.Token;
             var preparationSettings = settings.DeepClone().AsObject();
             job = Task.Run(async () =>
@@ -170,17 +186,48 @@ public sealed class LauncherCoordinator : IAsyncDisposable
                         Status("idle", "Build tools are ready.", 1);
                     }
                 }
-                catch (Exception error) when (background && !token.IsCancellationRequested && error is HttpRequestException or TimeoutException or TaskCanceledException && state["active"] is not null)
+                catch (Exception error) when (Unattended && !token.IsCancellationRequested && error is HttpRequestException or TimeoutException or TaskCanceledException && state["active"] is not null)
                 {
                     // An unattended check that cannot reach Gameforge must not turn a playable launcher into an error.
                     Log("Background update check failed: " + error.Message);
                     Status("ready", "Ready to play. ClientLab will check for game updates again shortly.", 1);
                 }
                 catch (OperationCanceledException) { Status("idle", "Task cancelled. Your previous build is still available."); }
-                catch (Exception error) { Log(error.Message); lock (gate) state["error"] = error.Message; Status("error", "This step needs attention."); }
-                finally { taskSettings.Value = null; lock (gate) state["busy"] = false; }
+                catch (Exception error)
+                {
+                    Log(error.Message);
+                    lock (gate) { state["error"] = error.Message; quiet = false; }
+                    Status("error", "This step needs attention.");
+                }
+                finally
+                {
+                    taskSettings.Value = null;
+                    lock (gate) { state["busy"] = false; working = quiet = unattended = false; }
+                }
             }, CancellationToken.None);
         }
+    }
+
+    private bool Unattended { get { lock (gate) return unattended; } }
+
+    /// <summary>From here the task changes something the player waits for: a background check becomes visible.</summary>
+    private void BeginWork(CancellationToken token)
+    {
+        lock (gate)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!quiet) return;
+            quiet = false; state["busy"] = true;
+        }
+    }
+
+    /// <summary>Play wins over a background check that has not found anything to do yet.</summary>
+    private async Task YieldToPlayerAsync()
+    {
+        Task? pending = null;
+        lock (gate)
+            if (working && quiet) { cancellation?.Cancel(); pending = job; }
+        if (pending is not null) await pending;
     }
     /// <summary>Game patches need no launcher release: while the launcher is open and idle (no task, no game running) it
     /// re-runs the startup preparation, which only fetches the manifest when nothing changed.</summary>
@@ -195,7 +242,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
                 await Task.Delay(waiting ? AnalysisRetryInterval : UpdateInterval, token);
                 // A preparation that failed (not a network blip) waits for the player instead of repeating every interval.
                 // Waiting for a client's analysis is not a failure: that wait keeps retrying.
-                lock (gate) if (state["busy"]!.GetValue<bool>() || game is not null || state["error"] is not null && state["awaiting_analysis"] is null) continue;
+                lock (gate) if (working || game is not null || state["error"] is not null && state["awaiting_analysis"] is null) continue;
                 try { Start("startup", background: true); }
                 catch (InvalidOperationException) { } // A task or the game started in between; try at the next interval.
             }
@@ -273,12 +320,14 @@ public sealed class LauncherCoordinator : IAsyncDisposable
     /// fetched now from the repository, where a scheduled workflow commits it for every client patch.</summary>
     public async Task<string?> AnalysisDirectoryAsync(string buildId, CancellationToken token)
     {
-        var bundled = Path.Combine(root, "symbols", buildId);
-        if (HasAnalysis(bundled)) return bundled;
+        if (LocalAnalysisDirectory(buildId) is { } local) return local;
         var fetched = Path.Combine(directory, "symbols", buildId);
-        if (!HasAnalysis(fetched)) await DownloadAnalysisAsync(buildId, fetched, token);
+        await DownloadAnalysisAsync(buildId, fetched, token);
         return HasAnalysis(fetched) ? fetched : null;
     }
+
+    private string? LocalAnalysisDirectory(string buildId) =>
+        new[] { Path.Combine(root, "symbols", buildId), Path.Combine(directory, "symbols", buildId) }.FirstOrDefault(HasAnalysis);
 
     /// <summary>Downloads the analysis metadata (function ranges and seeds, no client bytes) committed for this exact
     /// executable. Leaves nothing behind when it is not there yet or the download fails.</summary>
@@ -314,18 +363,6 @@ public sealed class LauncherCoordinator : IAsyncDisposable
             Log($"Could not fetch the analysis for client build {buildId}: {error.Message}");
         }
         finally { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); }
-    }
-
-    private static async Task<string> HashAsync(string path, string algorithm, CancellationToken token)
-    {
-        await using var file = File.OpenRead(path);
-        var bytes = algorithm switch
-        {
-            "sha1" => await SHA1.HashDataAsync(file, token),
-            "md5" => await MD5.HashDataAsync(file, token),
-            _ => await SHA256.HashDataAsync(file, token),
-        };
-        return Convert.ToHexStringLower(bytes);
     }
 
     private async Task CheckAsync(CancellationToken token)
@@ -381,71 +418,72 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         http.GetAsync(PatchBaseUrl + entry["path"]!.GetValue<string>(), HttpCompletionOption.ResponseHeadersRead, token);
 
     /// <summary>Removes what a newer layout or a newer version made redundant: the old content-addressed store (every
-    /// game file kept a second time), versions nothing points at any more, and abandoned build attempts. Anything in use
-    /// by another process stays and is retried after the next preparation.</summary>
+    /// game file kept a second time), versions nothing points at any more, builds other than the active one and the
+    /// previous one, abandoned build attempts, and cached compiler output none of the kept builds came from. Anything in
+    /// use by another process stays and is retried after the next preparation.</summary>
     private void Prune(string currentVersion)
     {
-        JsonNode? active;
-        lock (gate) active = state["active"]?.DeepClone();
+        JsonObject? active;
+        lock (gate) active = state["active"]?.DeepClone().AsObject();
         var keep = new[] { active?["client"], active?["runtime"], active?["executable"] }
             .Select(value => value?.GetValue<string>()).Where(value => value is { Length: > 0 }).Select(value => Path.GetFullPath(value!)).ToList();
         bool Kept(string path) => keep.Any(item => item.StartsWith(Path.GetFullPath(path) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
-        void Remove(string path)
-        {
-            try { Directory.Delete(path, recursive: true); Log("Removed " + Path.GetRelativePath(directory, path) + "."); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        }
         var legacy = Path.Combine(directory, "content");
-        if (Directory.Exists(legacy)) Remove(legacy);
+        if (Directory.Exists(legacy)) DiskCleanup.TryRemoveDirectory(directory, legacy, Log);
         var versions = Path.Combine(directory, "versions");
-        if (!Directory.Exists(versions)) return;
-        foreach (var version in Directory.EnumerateDirectories(versions))
-        {
-            var isCurrent = Path.GetFileName(version) == currentVersion;
-            if (!isCurrent && !Kept(version)) { Remove(version); continue; }
-            var builds = Path.Combine(version, "builds");
-            if (Directory.Exists(builds))
+        if (Directory.Exists(versions))
+            foreach (var version in Directory.EnumerateDirectories(versions))
+            {
+                if (Path.GetFileName(version) != currentVersion && !Kept(version))
+                {
+                    if (!DiskCleanup.IsHeld(Path.Combine(version, BuildStore.ClientLeaseFile))) DiskCleanup.TryRemoveDirectory(directory, version, Log);
+                    continue;
+                }
+                // Builds made before the build store lived beside their game files.
+                var builds = Path.Combine(version, "builds");
+                if (!Directory.Exists(builds)) continue;
                 foreach (var build in Directory.EnumerateDirectories(builds))
-                    if (!Kept(build)) Remove(build);
-        }
+                    if (!Kept(build) && !DiskCleanup.IsHeld(Path.Combine(build, BuildStore.LeaseFile))) DiskCleanup.TryRemoveDirectory(directory, build, Log);
+                if (!Directory.EnumerateFileSystemEntries(builds).Any()) DiskCleanup.TryRemoveDirectory(directory, builds);
+            }
+        var store = new BuildStore(directory);
+        var kept = store.Prune(keep, recent: 1, Log);
+        if (active is not null && !kept.Any(record => record["executable"]?.GetValue<string>() == active["executable"]?.GetValue<string>())) kept.Add(active);
+        store.EvictCaches(kept, Log);
     }
 
     private async Task PrepareAsync(CancellationToken token)
     {
-        string version, client, pinned, buildVersionId, buildLabel;
         // Both sign-in modes play the current official client: the host points its connections at the private
         // server, and files the local install already has are copied rather than downloaded.
         await CheckAsync(token);
-        buildVersionId = manifest!["id"]!.GetValue<string>(); buildLabel = manifest["build"]!.GetValue<string>();
-        // A complete current runtime can be reused on startup; failed/partial builds are never selected.
+        var buildVersionId = manifest!["id"]!.GetValue<string>(); var buildLabel = manifest["build"]!.GetValue<string>();
         lock (gate) state["awaiting_analysis"] = null;
-        if (await CanReuseBuildAsync(buildVersionId, token))
-        { Prune(buildVersionId); Status("ready", "Your game is up to date.", 1); return; }
-        var versionDirectory = Path.Combine(directory, "versions", buildVersionId);
-        client = Path.Combine(versionDirectory, "client");
-        var entries = manifest["entries"]!.AsArray();
-        var files = new GameFiles(FetchPatchFileAsync, Log, (text, progress) => Status(text.StartsWith("Downloading") ? "downloading" : "checking", text, progress));
-        await files.SyncAsync(client, buildVersionId, entries, KnownClients(), Setting("import_dir"), token);
-        var executable = Path.Combine(client, "NostaleClientX.exe");
-        // Asset-only patches still install, but do not invalidate compiled machine code.
         JsonObject? previous;
         lock (gate) previous = state["active"]?.DeepClone().AsObject();
-        if (previous is not null && await CanReuseBuildAsync(previous["id"]!.GetValue<string>(), token) &&
-            await HashAsync(executable, "sha256", token) == previous["executable_sha256"]!.GetValue<string>())
+        // A complete current runtime can be reused on startup; failed/partial builds are never selected.
+        if (previous?["id"]?.GetValue<string>() == buildVersionId && await ReusableAsync(previous, token) is { } current)
         {
-            previous["id"] = buildVersionId; previous["build"] = buildLabel; previous["client"] = client;
-            SaveJson(Path.Combine(versionDirectory, "build.json"), previous);
-            SaveJson(Path.Combine(directory, "active.json"), previous);
-            lock (gate) state["active"] = previous;
-            Log("Game files updated; the executable is unchanged, so the compiled runtime was reused.");
+            if (!ReferenceEquals(current, previous)) Activate(current);
             Prune(buildVersionId);
             Status("ready", "Your game is up to date.", 1);
             return;
         }
+        var versionDirectory = Path.Combine(directory, "versions", buildVersionId);
+        var client = Path.Combine(versionDirectory, "client");
+        var entries = manifest["entries"]!.AsArray();
+        if (!VerifiedClientFiles.IsCurrent(client, buildVersionId, entries)) BeginWork(token);
+        var files = new GameFiles(FetchPatchFileAsync, Log, (text, progress) => Status(text.StartsWith("Downloading") ? "downloading" : "checking", text, progress));
+        await files.SyncAsync(client, buildVersionId, entries, KnownClients(), Setting("import_dir"), token);
+        var executable = Path.Combine(client, "NostaleClientX.exe");
+        var (digest, buildId) = await ExecutableHashesAsync(executable, token);
+        JsonObject? reusable = null;
+        // Asset-only patches still install, but do not invalidate compiled machine code.
+        if (previous?["executable_sha256"]?.GetValue<string>() == digest) reusable = await ReusableAsync(previous, token);
+        if (reusable is not null) Log("Game files updated; the executable is unchanged, so the compiled runtime was reused.");
         // Checked before a build workspace exists, so waiting for the analysis leaves nothing behind on each retry.
-        var buildId = await HashAsync(Path.Combine(client, "NostaleClientX.exe"), "md5", token);
-        var symbolsDirectory = await AnalysisDirectoryAsync(buildId, token);
-        if (symbolsDirectory is null)
+        var symbolsDirectory = reusable is null ? await AnalysisDirectoryAsync(buildId, token) : null;
+        if (reusable is null && symbolsDirectory is null)
         {
             // The repository's client-analysis workflow publishes it within hours of a patch; the background update check
             // picks it up then, without a launcher release. Until then the previous build stays playable.
@@ -456,27 +494,40 @@ public sealed class LauncherCoordinator : IAsyncDisposable
             Status("ready", waiting, 1);
             return;
         }
-        version = BuildWorkspace.Create(versionDirectory);
-        pinned = Path.Combine(version, "compiled-client.exe"); File.Copy(Path.Combine(client, "NostaleClientX.exe"), pinned, overwrite: true);
+        var key = symbolsDirectory is null ? "" : BuildStore.Key(digest, symbolsDirectory, root);
+        var store = new BuildStore(directory);
+        if (reusable is null && await store.FindAsync(key, async path => (await ExecutableHashesAsync(path, token)).Sha256) is { } stored)
+        {
+            reusable = stored;
+            Log("Reused the finished build of this exact client, analysis and runtime.");
+        }
+        if (reusable is not null)
+        {
+            var record = reusable.DeepClone().AsObject();
+            record["id"] = buildVersionId; record["build"] = buildLabel; record["client"] = client;
+            Activate(record);
+            Prune(buildVersionId);
+            Status("ready", "Your game is up to date.", 1);
+            return;
+        }
+        BeginWork(token);
+        var version = store.Create();
+        var pinned = Path.Combine(version, "compiled-client.exe");
+        if (await HashCopyAsync(executable, pinned, token) != (digest, buildId!)) throw new InvalidDataException("The client executable changed while it was being prepared.");
         var image = new NosCore.ClientLab.Recompiler.ExecutableImage(pinned);
-        var digest = await HashAsync(pinned, "sha256", token);
-        if (await HashAsync(pinned, "md5", token) != buildId) throw new InvalidDataException("The client executable changed while it was being prepared.");
         Status("analysing", "Preparing the client…");
         // Seeds come from the symbols committed for this exact build; the recompiler adds the rest through its own
         // relocation and call-graph discovery. No Ghidra/Java analysis runs here (that stays a dev-only pipeline).
         var seedAddresses = new List<string> { image.EntryPoint.ToString("x8") };
-        var ghidraFunctions = Path.Combine(symbolsDirectory, "ghidra-functions.txt");
-        if (Directory.Exists(symbolsDirectory))
-        {
-            foreach (var file in Directory.EnumerateFiles(symbolsDirectory, "*.txt"))
-                foreach (var line in File.ReadLines(file))
-                {
-                    var text = line.Trim();
-                    if (text.Length == 0 || text.StartsWith('#')) continue;
-                    seedAddresses.Add(text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[0]);
-                }
-            Log($"Using committed symbols for client build {buildId} ({seedAddresses.Count} seeds).");
-        }
+        var ghidraFunctions = Path.Combine(symbolsDirectory!, "ghidra-functions.txt");
+        foreach (var file in Directory.EnumerateFiles(symbolsDirectory!, "*.txt"))
+            foreach (var line in File.ReadLines(file))
+            {
+                var text = line.Trim();
+                if (text.Length == 0 || text.StartsWith('#')) continue;
+                seedAddresses.Add(text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[0]);
+            }
+        Log($"Using committed symbols for client build {buildId} ({seedAddresses.Count} seeds).");
         // Preserve the complete Ghidra bodies, including discontiguous ranges, as the
         // established Python pipeline does. Entry seeds alone lose this information.
         var functions = Path.Combine(version, "functions.txt");
@@ -496,17 +547,76 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         if (unsupported > 0) Log($"Compatibility notice: {unsupported} unimplemented instruction sites; this build is experimental.");
         Status("compiling", "Compiling the game runtime…");
         var build = Path.Combine(version, "wasm/web");
-        await WasmCompiler.BuildAsync(root, generated, build, CompilerSetting(Setting("compiler")),
+        var caches = await WasmCompiler.BuildAsync(root, generated, build, CompilerSetting(Setting("compiler")),
             async ct => { await EnsureToolsAsync(ct); return Setting("emcc"); }, this, token,
             emscriptenInstalled: File.Exists(Setting("emcc")));
-        var record = new JsonObject { ["id"] = buildVersionId, ["build"] = buildLabel,
+        var built = new JsonObject { ["id"] = buildVersionId, ["build"] = buildLabel,
             ["executable_sha256"] = digest, ["client"] = client, ["executable"] = pinned, ["runtime"] = build,
             ["created"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ["unsupported_sites"] = unsupported,
-            ["runtime_revision"] = NosCore.ClientLab.Recompiler.Program.RuntimeRevision };
-        SaveJson(Path.Combine(version, "build.json"), record); SaveJson(Path.Combine(directory, "active.json"), record);
-        lock (gate) state["active"] = record;
+            ["runtime_revision"] = NosCore.ClientLab.Recompiler.Program.RuntimeRevision, ["build_key"] = key, ["caches"] = caches.ToJson() };
+        BuildStore.Write(version, built);
+        Activate(built);
+        // The generated C (about 150 MB) only feeds the compiler, whose objects are cached.
+        DiskCleanup.TryRemoveDirectory(directory, generated);
         Prune(buildVersionId);
         Status("ready", "Your build is ready to launch.", 1);
+    }
+
+    private void Activate(JsonObject record)
+    {
+        SaveJson(Path.Combine(directory, "active.json"), record);
+        lock (gate) state["active"] = record;
+    }
+
+    /// <summary>The build of <paramref name="record"/> when it still is what it claims: complete, its executable
+    /// unchanged, and made from the same analysis, runtime revision, recompiler and runtime sources as this launcher
+    /// would use. A build from before the build store has no key; it is reused at the same runtime revision, as
+    /// before, and moved into the store when its analysis is at hand.</summary>
+    private async Task<JsonObject?> ReusableAsync(JsonObject? record, CancellationToken token)
+    {
+        if (record is null || !BuildStore.IsComplete(record)) return null;
+        var (sha256, md5) = await ExecutableHashesAsync(record["executable"]!.GetValue<string>(), token);
+        if (sha256 != record["executable_sha256"]?.GetValue<string>()) return null;
+        var symbols = LocalAnalysisDirectory(md5);
+        if (record["build_key"]?.GetValue<string>() is { } key)
+        {
+            if (symbols is null || BuildStore.Key(sha256, symbols, root) != key) return null;
+            BuildStore.Touch(record);
+            return record;
+        }
+        if (record["runtime_revision"]?.GetValue<int>() != NosCore.ClientLab.Recompiler.Program.RuntimeRevision) return null;
+        return symbols is null ? record : new BuildStore(directory).Adopt(record, BuildStore.Key(sha256, symbols, root));
+    }
+
+    /// <summary>SHA-256 and MD5 in one read, remembered while the file keeps its size and time: the startup check and
+    /// Play do not read the same executable again.</summary>
+    private async Task<(string Sha256, string Md5)> ExecutableHashesAsync(string path, CancellationToken token)
+    {
+        var file = new FileInfo(path);
+        lock (hashes)
+            if (hashes.TryGetValue(file.FullName, out var known) && known.Length == file.Length && known.Modified == file.LastWriteTimeUtc)
+                return (known.Sha256, known.Md5);
+        var result = await HashCopyAsync(path, null, token);
+        lock (hashes) hashes[file.FullName] = (file.Length, file.LastWriteTimeUtc, result.Sha256, result.Md5);
+        return result;
+    }
+
+    private static async Task<(string Sha256, string Md5)> HashCopyAsync(string path, string? copy, CancellationToken token)
+    {
+        using var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var md5 = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+        await using (var input = File.OpenRead(path))
+        await using (var output = copy is null ? null : File.Create(copy))
+        {
+            var buffer = new byte[1 << 20];
+            int length;
+            while ((length = await input.ReadAsync(buffer, token)) > 0)
+            {
+                sha256.AppendData(buffer, 0, length); md5.AppendData(buffer, 0, length);
+                if (output is not null) await output.WriteAsync(buffer.AsMemory(0, length), token);
+            }
+        }
+        return (Convert.ToHexStringLower(sha256.GetHashAndReset()), Convert.ToHexStringLower(md5.GetHashAndReset()));
     }
 
     /// <summary>The <c>compiler</c> setting: <c>wasm</c> for the WebAssembly toolchain, <c>emcc</c> for Emscripten, anything else automatic.</summary>
@@ -533,32 +643,26 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         }
     }
 
-    private async Task<bool> CanReuseBuildAsync(string id, CancellationToken token)
-    {
-        JsonNode? active;
-        lock (gate) active = state["active"]?.DeepClone();
-        return active?["id"]?.GetValue<string>() == id &&
-            active["runtime_revision"]?.GetValue<int>() == NosCore.ClientLab.Recompiler.Program.RuntimeRevision &&
-            active["executable"]?.GetValue<string>() is { } executable && File.Exists(executable) &&
-            active["runtime"]?.GetValue<string>() is { } runtime &&
-            new[] { "nostale.js", "nostale.wasm" }.All(file => File.Exists(Path.Combine(runtime, file)) && new FileInfo(Path.Combine(runtime, file)).Length > 0) &&
-            await HashAsync(executable, "sha256", token) == active["executable_sha256"]?.GetValue<string>();
-    }
-
     public async Task<string> LaunchAsync()
     {
         JsonObject active;
-        lock (gate)
+        while (true)
         {
-            if (state["busy"]!.GetValue<bool>()) throw new InvalidOperationException("Wait for the current task to finish.");
-            if (game is not null) return GameUrl!;
-            active = state["active"]?.DeepClone().AsObject() ?? throw new InvalidOperationException("Prepare a client build first.");
-            // Reserved until the game runs, so a background preparation cannot prune the files it is about to serve.
-            state["busy"] = true;
+            await YieldToPlayerAsync();
+            lock (gate)
+            {
+                if (working && quiet) continue; // The next background check started meanwhile.
+                if (working) throw new InvalidOperationException("Wait for the current task to finish.");
+                if (game is not null) return GameUrl!;
+                active = state["active"]?.DeepClone().AsObject() ?? throw new InvalidOperationException("Prepare a client build first.");
+                // Reserved until the game runs, so a background preparation cannot prune the files it is about to serve.
+                working = true; state["busy"] = true;
+                break;
+            }
         }
         try
         {
-            if (await HashAsync(active["executable"]!.GetValue<string>(), "sha256", default) != active["executable_sha256"]!.GetValue<string>())
+            if ((await ExecutableHashesAsync(active["executable"]!.GetValue<string>(), default)).Sha256 != active["executable_sha256"]!.GetValue<string>())
                 throw new InvalidDataException("The client executable changed. Prepare a matching runtime before playing.");
             if (Setting("packet_logger") == "true")
             {
@@ -579,7 +683,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
             lock (gate) state["running"] = true;
             return GameUrl;
         }
-        finally { lock (gate) state["busy"] = false; }
+        finally { lock (gate) { working = false; state["busy"] = false; } }
     }
 
     public string GameforgeInstallationId { get { using var auth = new GameforgeAuthentication(settings); return auth.InstallationId; } }
@@ -608,6 +712,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
         stopping.Cancel();
         Cancel();
         if (job is not null) try { await job.WaitAsync(TimeSpan.FromSeconds(8)); } catch (TimeoutException) { }
+        if (cleanup is not null) try { await cleanup.WaitAsync(TimeSpan.FromSeconds(8)); } catch (TimeoutException) { }
         await CloseGameAsync(); http.Dispose(); cancellation?.Dispose();
     }
 }

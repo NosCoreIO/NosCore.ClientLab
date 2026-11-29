@@ -19,6 +19,16 @@ public enum CompilerChoice
     WebAssembly,
 }
 
+/// <summary>The cache entries a build was made from, recorded so cleanup keeps exactly those.</summary>
+public sealed record BuildCaches(IReadOnlyList<string> ObjectSets, string? HostModule, string GameModule)
+{
+    public JsonObject ToJson() => new()
+    {
+        ["objects"] = new JsonArray(ObjectSets.Select(name => (JsonNode)JsonValue.Create(name)!).ToArray()),
+        ["host_module"] = HostModule, ["game_module"] = GameModule,
+    };
+}
+
 public static class WasmCompiler
 {
     // The game is a side module (nostale-game.wasm) and the runtime + portable host a main module (nostale.js/.wasm)
@@ -48,7 +58,7 @@ public static class WasmCompiler
     /// <paramref name="emscripten"/> returns emcc's path, installing it if needed; it is called only when Emscripten is used.
     /// <see cref="CompilerChoice.Auto"/> uses the WebAssembly compiler when the prebuilt runtime module fits, unless
     /// Emscripten is already installed (<paramref name="emscriptenInstalled"/>, about 3x faster); either one falls back to the other.</summary>
-    public static async Task BuildAsync(string root, string generated, string output, CompilerChoice choice, Func<CancellationToken, Task<string>> emscripten,
+    public static async Task<BuildCaches> BuildAsync(string root, string generated, string output, CompilerChoice choice, Func<CancellationToken, Task<string>> emscripten,
         LauncherCoordinator app, CancellationToken token, HostBundle? bundle = null, bool emscriptenInstalled = false)
     {
         Directory.CreateDirectory(output);
@@ -66,62 +76,73 @@ public static class WasmCompiler
         {
             try
             {
-                await BuildWithWasiAsync(root, gameSources, output, bundle, stamp!, app, token);
-                return;
+                return await BuildWithWasiAsync(root, gameSources, output, bundle, stamp!, app, token);
             }
             catch (Exception error) when (choice == CompilerChoice.Auto && error is not OperationCanceledException)
             {
                 app.Log($"The WebAssembly compiler failed ({error.Message}); using Emscripten instead.");
             }
         }
-        try { await BuildWithEmscriptenAsync(root, gameSources, output, await emscripten(token), bundle, stamp, app, token); }
+        try { return await BuildWithEmscriptenAsync(root, gameSources, output, await emscripten(token), bundle, stamp, app, token); }
         // An installed Emscripten that no longer works (a half-deleted emsdk, a missing Python) falls back too.
         catch (Exception error) when (choice == CompilerChoice.Auto && unusable is null && emscriptenInstalled && error is not OperationCanceledException)
         {
             app.Log($"Emscripten failed ({error.Message}); using the WebAssembly compiler instead.");
-            await BuildWithWasiAsync(root, gameSources, output, bundle, stamp!, app, token);
+            return await BuildWithWasiAsync(root, gameSources, output, bundle, stamp!, app, token);
         }
     }
 
-    private static async Task BuildWithEmscriptenAsync(string root, string[] gameSources, string output, string compiler, HostBundle bundle, HostBundle.Stamp? stamp,
+    private static async Task<BuildCaches> BuildWithEmscriptenAsync(string root, string[] gameSources, string output, string compiler, HostBundle bundle, HostBundle.Stamp? stamp,
         LauncherCoordinator app, CancellationToken token)
     {
         var prebuilt = stamp is not null && await bundle.TryInstallAsync(stamp, root, compiler, output, app, token);
         var hostSources = prebuilt ? [] : HostSources(root);
-        var objects = await CompileAsync(root, gameSources, hostSources, await EmccIdentityAsync(compiler, token),
+        var identity = await EmccIdentityAsync(compiler, token);
+        var sets = new List<string>();
+        var objects = await CompileAsync(root, gameSources, hostSources, identity,
             (source, obj, game, ct) => app.RunAsync(compiler, (game ? GameCompileFlags.Concat(EmccOnlyFlags) : HostCompileFlags)
-                .Concat(["-I", Path.Combine(root, "recomp/runtime"), "-I", Path.Combine(root, "recomp/port"), source, "-o", obj]), ct), app, token);
+                .Concat(["-I", Path.Combine(root, "recomp/runtime"), "-I", Path.Combine(root, "recomp/port"), source, "-o", obj]), ct), app, token, sets);
         app.Status("compiling", "Finishing game preparation…", .9);
-        await Task.WhenAll(
-            LinkAsync(compiler, GameLinkFlags, gameSources.Order(StringComparer.Ordinal).Select(source => objects[source]), Path.Combine(output, "nostale-game.wasm"), app, token),
-            prebuilt ? Task.CompletedTask : HostModuleAsync(compiler, hostSources.Order(StringComparer.Ordinal).Select(source => objects[source]).ToArray(), output, app, token));
+        var gameObjects = gameSources.Order(StringComparer.Ordinal).Select(source => objects[source]).ToArray();
+        var game = GameModuleAsync(identity + "\0" + string.Join(' ', GameLinkFlags), gameObjects, output,
+            (target, ct) => LinkAsync(compiler, GameLinkFlags, gameObjects, target, app, ct), app, token);
+        var host = prebuilt ? Task.FromResult<string?>(null) : HostModuleAsync(compiler, hostSources.Order(StringComparer.Ordinal).Select(source => objects[source]).ToArray(), output, app, token);
+        await Task.WhenAll(game, (Task)host);
         VerifyOutput(output);
+        return new BuildCaches(sets, await host, await game);
     }
 
-    private static async Task BuildWithWasiAsync(string root, string[] gameSources, string output, HostBundle bundle, HostBundle.Stamp stamp, LauncherCoordinator app, CancellationToken token)
+    private static async Task<BuildCaches> BuildWithWasiAsync(string root, string[] gameSources, string output, HostBundle bundle, HostBundle.Stamp stamp, LauncherCoordinator app, CancellationToken token)
     {
         await bundle.InstallAsync(stamp, output, token);
         var sysroot = await bundle.ExtractSysrootAsync(stamp, Path.Combine(app.DataDirectory, "tools"), token);
         using var wasi = await WasiToolchain.PrepareAsync(app.DataDirectory, app, token);
         app.Log($"Compiling with the WebAssembly compiler ({WasiToolchain.Identity}) and {bundle.Description} (Emscripten {stamp.Emscripten}).");
         WasiToolchain.Mount[] includes = [new(sysroot, "/sysroot"), new(Path.Combine(root, "recomp/runtime"), "/inc/runtime"), new(Path.Combine(root, "recomp/port"), "/inc/port")];
-        var objects = await CompileAsync(root, gameSources, [], "wasi:" + WasiToolchain.Identity + "\0" + stamp.Sysroot + "\0" + string.Join(' ', WasiClangFlags), (source, obj, _, ct) =>
+        var identity = "wasi:" + WasiToolchain.Identity + "\0" + stamp.Sysroot + "\0" + string.Join(' ', WasiClangFlags);
+        var sets = new List<string>();
+        var objects = await CompileAsync(root, gameSources, [], identity, (source, obj, _, ct) =>
             wasi.RunAsync("clang", [.. WasiClangFlags, .. GameCompileFlags, "-I/inc/runtime", "-I/inc/port", "/src/" + Path.GetFileName(source), "-o", "/out/" + Path.GetFileName(obj)],
-                [.. includes, new(Path.GetDirectoryName(source)!, "/src"), new(Path.GetDirectoryName(obj)!, "/out", Writable: true)], app, ct), app, token);
+                [.. includes, new(Path.GetDirectoryName(source)!, "/src"), new(Path.GetDirectoryName(obj)!, "/out", Writable: true)], app, ct), app, token, sets);
         app.Status("compiling", "Finishing game preparation…", .9);
         // Objects live in the content-addressed cache: mount each directory once and list them in a response file.
         var ordered = gameSources.Order(StringComparer.Ordinal).Select(source => objects[source]).ToArray();
         var directories = ordered.Select(Path.GetDirectoryName).Distinct(StringComparer.Ordinal).Select((path, index) => (Host: path!, Guest: "/obj" + index)).ToArray();
         var guest = directories.ToDictionary(item => item.Host, item => item.Guest, StringComparer.Ordinal);
-        var responseFile = Path.Combine(output, "nostale-game.rsp");
-        await File.WriteAllLinesAsync(responseFile, ordered.Select(obj => guest[Path.GetDirectoryName(obj)!] + "/" + Path.GetFileName(obj)), token);
-        try
+        var game = await GameModuleAsync(identity + "\0" + string.Join(' ', WasiSideLinkFlags), ordered, output, async (target, ct) =>
         {
-            await wasi.RunAsync("wasm-ld", ["-o", "/out/nostale-game.wasm", "--whole-archive", "@/out/nostale-game.rsp", "--no-whole-archive", .. WasiSideLinkFlags],
-                [.. directories.Select(item => new WasiToolchain.Mount(item.Host, item.Guest)), new(output, "/out", Writable: true)], app, token);
-        }
-        finally { File.Delete(responseFile); }
+            var folder = Path.GetDirectoryName(target)!;
+            var responseFile = Path.Combine(folder, "nostale-game.rsp");
+            await File.WriteAllLinesAsync(responseFile, ordered.Select(obj => guest[Path.GetDirectoryName(obj)!] + "/" + Path.GetFileName(obj)), ct);
+            try
+            {
+                await wasi.RunAsync("wasm-ld", ["-o", "/out/" + Path.GetFileName(target), "--whole-archive", "@/out/nostale-game.rsp", "--no-whole-archive", .. WasiSideLinkFlags],
+                    [.. directories.Select(item => new WasiToolchain.Mount(item.Host, item.Guest)), new(folder, "/out", Writable: true)], app, ct);
+            }
+            finally { File.Delete(responseFile); }
+        }, app, token);
         VerifyOutput(output);
+        return new BuildCaches(sets, null, game);
     }
 
     private static void VerifyOutput(string output)
@@ -216,7 +237,7 @@ public static class WasmCompiler
     private delegate Task CompileOne(string source, string obj, bool game, CancellationToken token);
 
     private static async Task<ConcurrentDictionary<string, string>> CompileAsync(string root, string[] gameSources, string[] hostSources, string compilerIdentity,
-        CompileOne compile, LauncherCoordinator app, CancellationToken token)
+        CompileOne compile, LauncherCoordinator app, CancellationToken token, ICollection<string>? sets = null)
     {
         var runtime = Path.Combine(root, "recomp/runtime"); var port = Path.Combine(root, "recomp/port");
         var game = gameSources.ToHashSet(StringComparer.Ordinal);
@@ -274,12 +295,18 @@ public static class WasmCompiler
         }
         finally { heartbeat.Cancel(); await progress; }
         app.Log($"Reused {reused} cached files; compiled {sources.Length - reused} files in {elapsed.Elapsed.TotalSeconds:F0}s.");
+        foreach (var (cache, used) in new[] { (gameCache, gameSources.Length > 0), (hostCache, hostSources.Length > 0) })
+            if (used)
+            {
+                cache.MarkUsed();
+                sets?.Add(Path.GetFileName(cache.Location));
+            }
         return objects;
     }
 
     /// <summary>The runtime main module, linked once per distinct host build: its objects are content-addressed, so their
     /// names identify it. A client patch reuses it as is.</summary>
-    private static async Task HostModuleAsync(string compiler, string[] hostObjects, string output, LauncherCoordinator app, CancellationToken token)
+    private static async Task<string?> HostModuleAsync(string compiler, string[] hostObjects, string output, LauncherCoordinator app, CancellationToken token)
     {
         var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', HostLinkFlags.Concat(hostObjects.Select(ObjectIdentity)).Prepend(Path.GetFullPath(compiler))))))[..24];
         var cached = Path.Combine(app.DataDirectory, "cache", "host-module", key);
@@ -295,9 +322,45 @@ public static class WasmCompiler
             }
             finally { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); }
         }
-        else app.Log("Reused the runtime module; only the game module was linked.");
+        else app.Log("Reused the runtime module.");
         foreach (var file in HostFiles.Where(file => File.Exists(Path.Combine(cached, file))))
-            File.Copy(Path.Combine(cached, file), Path.Combine(output, file), overwrite: true);
+            Place(Path.Combine(cached, file), Path.Combine(output, file));
+        Directory.SetLastWriteTimeUtc(cached, DateTime.UtcNow);
+        return key;
+    }
+
+    /// <summary>The game module, linked once per distinct list of objects (content-addressed, like the runtime
+    /// module): a launcher update that leaves the generated code and its headers alone relinks nothing.</summary>
+    private static async Task<string> GameModuleAsync(string linker, IReadOnlyList<string> objects, string output, Func<string, CancellationToken, Task> link,
+        LauncherCoordinator app, CancellationToken token)
+    {
+        var key = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', objects.Select(ObjectIdentity).Prepend(linker)))))[..24];
+        var cached = Path.Combine(app.DataDirectory, "cache", "game-module", key);
+        var module = Path.Combine(cached, "nostale-game.wasm");
+        if (!File.Exists(module) || new FileInfo(module).Length == 0)
+        {
+            var staging = cached + "." + Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(staging);
+            try
+            {
+                await link(Path.Combine(staging, "nostale-game.wasm"), token);
+                if (Directory.Exists(cached)) Directory.Delete(cached, recursive: true);
+                try { Directory.Move(staging, cached); }
+                catch (IOException) when (File.Exists(module)) { } // Another build linked it first.
+            }
+            finally { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); }
+        }
+        else app.Log("Reused the linked game module.");
+        Place(module, Path.Combine(output, "nostale-game.wasm"));
+        Directory.SetLastWriteTimeUtc(cached, DateTime.UtcNow);
+        return key;
+    }
+
+    /// <summary>Cached modules are never changed in place, so a build shares them by hard link.</summary>
+    private static void Place(string cached, string target)
+    {
+        if (File.Exists(target)) File.Delete(target);
+        GameFiles.Link(cached, target);
     }
 
     /// <summary>An object's cache directory (its headers, flags and compiler) and file name (its source).</summary>

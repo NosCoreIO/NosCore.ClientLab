@@ -24,7 +24,9 @@ session start; each packet has an ID, UTC timestamp, direction, connection and
 raw plaintext, decoded from the client's Windows-1252 bytes (so a `€` in a name stays
 `€`). Every line is flushed immediately. Logs can contain account data
 and private chat; keep them on your own device. The viewer retains 10,000 entries
-in memory; the file retains the full session.
+in memory; the file retains the full session. The launcher keeps the 10 newest
+session logs, up to 100 MB together (the newest one whatever its size), and
+removes older ones; copy a log elsewhere to keep it.
 
 To follow the newest session from PowerShell:
 

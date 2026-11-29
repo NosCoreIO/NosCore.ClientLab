@@ -7,6 +7,8 @@ namespace NosCore.ClientLab.Launcher.Services;
 public sealed class PacketCapture : IDisposable
 {
     public sealed record Entry(long Id, DateTimeOffset Timestamp, string Connection, string Direction, string Raw);
+    public const int KeptLogs = 10;
+    public const long KeptLogBytes = 100L * 1024 * 1024;
     private readonly object gate = new();
     private readonly Queue<Entry> entries = new();
     private readonly StreamWriter writer;
@@ -18,10 +20,26 @@ public sealed class PacketCapture : IDisposable
     {
         var directory = Path.Combine(dataDirectory, "packet-logs");
         Directory.CreateDirectory(directory);
+        Prune(directory);
         var started = DateTimeOffset.UtcNow;
         FilePath = Path.Combine(directory, $"packets-{started:yyyyMMddTHHmmss.fffZ}-{Guid.NewGuid():N}.jsonl");
         writer = new StreamWriter(new FileStream(FilePath, FileMode.CreateNew, FileAccess.Write, FileShare.Read), new UTF8Encoding(false)) { AutoFlush = true };
         writer.WriteLine(JsonSerializer.Serialize(new { type = "session", started, format = "ClientLab cleartext packets", hookSource = "NosCore.DeveloperTools" }));
+    }
+
+    /// <summary>Keeps the newest session logs, at most <see cref="KeptLogs"/> files and <see cref="KeptLogBytes"/>
+    /// (the newest one whatever its size). A log another game session still writes cannot be removed and stays.</summary>
+    public static long Prune(string directory, int files = KeptLogs, long bytes = KeptLogBytes)
+    {
+        if (!Directory.Exists(directory)) return 0;
+        long kept = 0, removed = 0; var count = 0; var full = false;
+        foreach (var log in new DirectoryInfo(directory).EnumerateFiles("packets-*.jsonl").OrderByDescending(file => file.LastWriteTimeUtc))
+        {
+            full |= count > 0 && (count >= files || kept + log.Length > bytes);
+            if (!full) { count++; kept += log.Length; continue; }
+            if (DiskCleanup.TryRemoveFile(log.FullName)) removed += log.Length;
+        }
+        return removed;
     }
 
     public Entry? Add(int kind, string raw, DateTimeOffset timestamp)
