@@ -114,6 +114,20 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     // The reward window's Draw Item button handler: (window, button); it sends rsel once per window.
     drawItem: '80 B8 A0 01 00 00 00 75 ?? C6 80 A0 01 00 00 01 8A 52 60',
     dialogButton: '53 56 8B F2 8B D8 8A 15 ?? ?? ?? ?? 8B C3 8B 08 FF 51 ?? 66 83 BB ?? ?? ?? ?? 00 74 ?? 8B 46 ?? 50 8B 4B ?? 8B D3 8B 83 ?? ?? ?? ?? FF 93',
+    // The talk window's paging buttons: (window, button); tag 2 is a left click on the text (next page), tag 3 runs it to
+    // the last page, as Escape does.
+    talkPage: '53 56 51 8B DA 8B F0 E8 ?? ?? ?? ?? 8B 96 44 01 00 00 03 96 48 01 00 00 3B C2 0F 82 ?? ?? ?? ?? 8B 43 60 83 F8 04',
+    // The rbr handler filling the time-space window behind this slot.
+    timeSpaceWindow: 'A1 ?? ?? ?? ?? 8B 00 C6 80 44 01 00 00 01 66 8B 53 0E 66 8B 43 0C E8',
+    // The time-space window's buttons: (window, button); tag 0 (START) and 1 (record attempt) send treq.
+    timeSpaceButton: '53 56 8B D8 8B F2 8B 46 60 83 E8 02 72 07 83 E8 03 74',
+    // The quest panel, a field of the window behind this slot: `mov eax, [eax + panel]`.
+    questWindow: 'A1 ?? ?? ?? ?? 8B 00 8B 80 ?? ?? ?? ?? E8 ?? ?? ?? ?? 80 3D ?? ?? ?? ?? 00 75 12 80 3D',
+    // A click on a quest of the panel: (panel, index).
+    questSelect: '53 56 57 55 8B F2 8B D8 8B C3 E8 ?? ?? ?? ?? 83 FE FF 0F 8E ?? ?? ?? ?? 33 C0 8A 83 B0 00 00 00 3B F0',
+    // The panel's quest button: for a quest the client counts as done it asks to collect the reward (Yes sends qt 4
+    // <slot>), otherwise to give the quest up (Yes sends qt 3 <slot>); slot 5 only ever offers the reward.
+    questButton: '53 56 8B D8 8B 83 F8 04 00 00 83 F8 FF 0F 8E ?? ?? ?? ?? 80 BB B0 00 00 00 00 0F 86',
   };
   let api = null;
   function resolve() {
@@ -136,6 +150,11 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       portals: global(SIG.portals),
       npcDialog: (() => { const site = scan(SIG.npcDialog); return site ? ptr(u32(site + 7)) : 0; })(),
       itemUser: (() => { const site = scan(SIG.itemUser); return site ? ptr(u32(site + 8)) : 0; })(),
+      talkPage: scan(SIG.talkPage),
+      timeSpaceWindow: global(SIG.timeSpaceWindow), timeSpaceButton: scan(SIG.timeSpaceButton),
+      questWindow: global(SIG.questWindow),
+      questPanel: (() => { const site = scan(SIG.questWindow); return site ? u32(site + 9) : 0; })(),
+      questSelect: scan(SIG.questSelect), questButton: scan(SIG.questButton),
     };
     return api;
   }
@@ -540,6 +559,76 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     return true;
   }
 
+  // A control's children are a TList at +0x20; a button keeps its tag at +0x60 and its OnClick (code, object) at +0xb8.
+  const CONTROL = { visible: 0x18, children: 0x20, tag: 0x60, onClick: 0xb8, onClickSelf: 0xbc };
+  // The window's own button wired to handler with this tag, found the way a click reaches it.
+  function button(window, handler, tag) {
+    const seen = new Set([window]);
+    for (let queue = [window], head = 0; head < queue.length && head < 4096; head++) {
+      const list = ptr(queue[head] + CONTROL.children);
+      for (let i = 0, n = listCount(list); i < n; i++) {
+        const c = listItem(list, i);
+        if (!c || seen.has(c)) continue;
+        seen.add(c);
+        if (u32(c + CONTROL.onClick) === handler && u32(c + CONTROL.onClickSelf) === window && i32(c + CONTROL.tag) === tag) return c;
+        queue.push(c);
+      }
+    }
+    return 0;
+  }
+  const press = (window, handler, tag, what) => {
+    need(handler, `${what} code not found in this build`);
+    call(handler, window, need(button(window, handler, tag), `the window has no ${what} button`));
+  };
+
+  // The talk window shows its text a page at a time; End Dialogue and the other lines appear on the last page.
+  // +0xfc counts one more than the pages shown.
+  const TALK_PAGES = { count: 0xfc, page: 0x100 };
+  const TALK_BUTTON = { next: 2, last: 3 };
+  const talkPages = (w) => ({ page: i32(w + TALK_PAGES.page) + 1, pages: Math.max(i32(w + TALK_PAGES.count) - 1, 1) });
+  function talkPage({ last }) {
+    if (!npcDialogOpen()) throw new Error('no NPC talk window is open');
+    const w = obj('npcDialog'), before = talkPages(w);
+    press(w, resolve().talkPage, last ? TALK_BUTTON.last : TALK_BUTTON.next, last ? 'last page' : 'next page');
+    return { before, after: npcDialogOpen() ? talkPages(w) : null, stillOpen: npcDialogOpen(), options: talkOptions() };
+  }
+
+  // The window rbr opens at a time-space stone.
+  const TIME_SPACE_BUTTON = { start: 0, record: 1 };
+  const timeSpaceOpen = () => { const w = obj('timeSpaceWindow'); return !!(w && u8(w + CONTROL.visible)); };
+  function timeSpaceStart({ record }) {
+    if (!timeSpaceOpen()) throw new Error('the time-space window is not open');
+    press(obj('timeSpaceWindow'), resolve().timeSpaceButton, record ? TIME_SPACE_BUTTON.record : TIME_SPACE_BUTTON.start,
+      record ? 'record' : 'START');
+    return { pressed: record ? 'record' : 'start', stillOpen: timeSpaceOpen() };
+  }
+
+  // The quest panel: a count byte at +0xb0, then one 0x4e-byte record per quest from +0xb1 (slot, quest id), and the
+  // selected index at +0x4f8.
+  const QUEST_BUTTON_TAG = 2;
+  const QUEST = { count: 0xb0, first: 0xb1, size: 0x4e, slot: 0x00, id: 0x04, selected: 0x4f8 };
+  const questPanel = () => {
+    const holder = obj('questWindow'), offset = resolve().questPanel;
+    return need(holder && offset ? ptr(holder + offset) : 0, 'no quest panel');
+  };
+  function quests() {
+    const w = questPanel(), out = [], selected = i32(w + QUEST.selected);
+    for (let i = 0, n = Math.min(u8(w + QUEST.count), 32); i < n; i++) {
+      const q = w + QUEST.first + i * QUEST.size;
+      out.push({ index: i, slot: i32(q + QUEST.slot), quest: i32(q + QUEST.id), selected: i === selected });
+    }
+    return out;
+  }
+  function questButton({ slot, quest }) {
+    const w = questPanel(), list = quests();
+    const pick = need(list.find((q) => (quest !== undefined && quest !== null ? q.quest === quest : q.slot === slot)),
+      `no quest ${quest ?? `in slot ${slot}`}; the panel holds ${list.map((q) => `${q.quest} (slot ${q.slot})`).join(', ') || 'none'}`);
+    call(need(resolve().questSelect, 'quest selection code not found in this build'), w, pick.index);
+    if (i32(w + QUEST.selected) !== pick.index) throw new Error(`the client did not select quest ${pick.quest}`);
+    press(w, resolve().questButton, QUEST_BUTTON_TAG, 'Reward / Give up');
+    return { quest: pick.quest, slot: pick.slot, dialogs: dialogs() };
+  }
+
   // ---- requests ----
   function serve(req) {
     switch (req.op) {
@@ -551,11 +640,16 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       case 'dialogs': return dialogs();
       case 'mates': return mates();
       case 'reward_window': return rewardWindow();
-      case 'npc_dialog': return { open: npcDialogOpen(), options: talkOptions() };
+      case 'npc_dialog': return npcDialogOpen() ? { open: true, ...talkPages(obj('npcDialog')), options: talkOptions() } : { open: false, options: [] };
       case 'talk_choose': return chooseTalk(req);
       case 'offer': return offer();
       case 'answer_offer': return answerOffer(req);
       case 'close_npc_dialog': return { closed: closeNpcDialog() };
+      case 'talk_page': return talkPage(req);
+      case 'time_space_window': return { open: timeSpaceOpen() };
+      case 'time_space_start': return timeSpaceStart(req);
+      case 'quests': return quests();
+      case 'quest_button': return questButton(req);
       case 'api': return Object.fromEntries(Object.entries(resolve()).map(([k, v]) => [k, v >>> 0]));
       case 'read': {
         const n = Math.min(req.length >>> 0, 1 << 20);
