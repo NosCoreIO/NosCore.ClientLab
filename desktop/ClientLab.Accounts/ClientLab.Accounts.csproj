@@ -8,4 +8,7 @@
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets/gameforge-verification.js" LogicalName="GameforgeVerification.js" />
+  </ItemGroup>
 </Project>
