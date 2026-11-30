@@ -17,6 +17,10 @@
     <CefGlueTargetPlatform Condition="'$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">osx-$(CefArchitecture)</CefGlueTargetPlatform>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../ClientLab.Accounts/ClientLab.Accounts.csproj" />
+    <Using Include="NosCore.ClientLab.Accounts" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
