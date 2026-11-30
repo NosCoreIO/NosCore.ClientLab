@@ -1,6 +1,6 @@
 using System.Text.Json.Nodes;
 
-namespace NosCore.ClientLab.Launcher.Services;
+namespace NosCore.ClientLab.Accounts;
 
 public interface IGameforgeIdentity
 {

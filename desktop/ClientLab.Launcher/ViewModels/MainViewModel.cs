@@ -716,7 +716,7 @@ public partial class MainViewModel : ObservableObject
         try
         {
             if (await Task.Run(() => store.ReadAsync()) is not { Refused: false } saved || !SameEmail(saved.Email, email) || saved.Password != password) return;
-            await Task.Run(() => store.SaveAsync(saved.Email, saved with { Refused = true }));
+            await Task.Run(() => store.SaveAsync(saved.Email, saved with { Refused = true }, AccountsJsonContext.Default.SavedCredentials));
             if (credentialStore == store) savedPasswordRefused = true;
         }
         catch (Exception) { }
@@ -745,7 +745,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (sessionStore is not { } store) return false;
         SavedSession? saved;
-        try { saved = await Task.Run(() => store.ReadAsync<SavedSession>()); }
+        try { saved = await Task.Run(() => store.ReadAsync(AccountsJsonContext.Default.SavedSession)); }
         catch (Exception) { return false; }
         if (saved is null || Superseded(generation) || sessionStore != store) return false;
         rememberedAccountId = saved.AccountId;
@@ -786,7 +786,7 @@ public partial class MainViewModel : ObservableObject
         {
             // Checked after the wait so a sign-out, login switch or Remember me change queued first is not undone.
             if (!RememberCredentials || sessionStore != store || signIn?.SessionToken != token || selectedAccountId != account) return;
-            await Task.Run(() => store.SaveAsync("session", new SavedSession(token, account, userAgent)));
+            await Task.Run(() => store.SaveAsync("session", new SavedSession(token, account, userAgent), AccountsJsonContext.Default.SavedSession));
         }
         catch (Exception) { Notice = "Your Gameforge sign-in could not be kept for the next start."; }
         finally { sessionWrites.Release(); }
@@ -800,7 +800,7 @@ public partial class MainViewModel : ObservableObject
         await sessionWrites.WaitAsync();
         try
         {
-            if (keepAccount is not null && RememberCredentials) await Task.Run(() => store.SaveAsync("session", new SavedSession("", keepAccount)));
+            if (keepAccount is not null && RememberCredentials) await Task.Run(() => store.SaveAsync("session", new SavedSession("", keepAccount), AccountsJsonContext.Default.SavedSession));
             else await Task.Run(() => store.DeleteAsync());
         }
         catch (Exception) { Notice = "Your Gameforge sign-in could not be removed from the system credential store."; }
@@ -808,7 +808,7 @@ public partial class MainViewModel : ObservableObject
     }
 
     // --- Remembered Gameforge logins ---
-    private CredentialStore? loginsStore;
+    private LoginVault? loginVault;
     private readonly SemaphoreSlim loginWrites = new(1);
     private string currentLoginKey = "";
     private bool choosingLogin, choosingGameAccount;
@@ -823,13 +823,13 @@ public partial class MainViewModel : ObservableObject
     public bool CanSwitchLogin => Initialized && !Running && !SignInBusy;
     public bool ShowGameAccountPicker => SignedIn && signIn is not null && SignInAccounts.Count > 1;
 
-    private static bool SameEmail(string a, string b) => string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+    private static bool SameEmail(string a, string b) => LoginVault.SameEmail(a, b);
 
     private void UseLoginStores(string key)
     {
         currentLoginKey = key;
-        credentialStore = new CredentialStore(Program.DataDirectory, key.Length == 0 ? "credentials" : "credentials/" + key);
-        sessionStore = new CredentialStore(Program.DataDirectory, key.Length == 0 ? "session" : "session/" + key);
+        credentialStore = new CredentialStore(Program.DataDirectory, LoginVault.CredentialsKind(key));
+        sessionStore = new CredentialStore(Program.DataDirectory, LoginVault.SessionKind(key));
         savedPasswordRefused = false; rememberedAccountId = null;
     }
 
@@ -871,19 +871,10 @@ public partial class MainViewModel : ObservableObject
         await ReadSavedCredentialsAsync(loginGeneration, "Your saved account could not be loaded. You can still sign in.");
     }
 
-    private async Task<SavedLogins> ReadLoginsAsync()
+    private Task<SavedLogins> ReadLoginsAsync()
     {
-        loginsStore ??= new CredentialStore(Program.DataDirectory, "logins");
-        try { if (await Task.Run(() => loginsStore.ReadAsync<SavedLogins>()) is { } saved) return saved; }
-        catch (Exception) { }
-        // Before several logins could be remembered, the one login lived in the plain entries (the empty key).
-        try
-        {
-            if (await Task.Run(() => new CredentialStore(Program.DataDirectory).ReadAsync()) is { } single)
-                return new([new(single.Email, "")], single.Email);
-        }
-        catch (Exception) { }
-        return new([], null);
+        loginVault ??= new LoginVault(Program.DataDirectory);
+        return Task.Run(loginVault.ReadLoginsAsync);
     }
 
     private void ShowLoginChoice(LoginChoice choice)
@@ -969,7 +960,7 @@ public partial class MainViewModel : ObservableObject
             var saved = await ReadLoginsAsync();
             var logins = change(saved.Logins);
             last ??= logins.Any(login => saved.Last is not null && SameEmail(login.Email, saved.Last)) ? saved.Last : logins.FirstOrDefault()?.Email;
-            await Task.Run(() => loginsStore!.SaveAsync("logins", new SavedLogins(logins, last)));
+            await Task.Run(() => loginVault!.SaveLoginsAsync(new SavedLogins(logins, last)));
             Logins.Clear();
             foreach (var login in logins) Logins.Add(new(login.Email, login.Key));
         }

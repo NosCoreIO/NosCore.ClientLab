@@ -1,6 +1,6 @@
 using System.Text.Json.Nodes;
 
-namespace NosCore.ClientLab.Launcher.Services;
+namespace NosCore.ClientLab.Accounts;
 
 public enum SignInStage { NeedCredentials, NeedOtp, NeedCaptcha, ChooseAccount, Ready }
 
