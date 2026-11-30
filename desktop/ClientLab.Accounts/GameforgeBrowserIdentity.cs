@@ -6,7 +6,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 
-namespace NosCore.ClientLab.Launcher.Services;
+namespace NosCore.ClientLab.Accounts;
 
 // Runs the publisher's collector unchanged in the embedded browser. No credentials or
 // session tokens enter this bridge, and no fingerprint fields are manufactured locally.
