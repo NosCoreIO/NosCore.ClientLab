@@ -25,7 +25,7 @@ public static class ExternalLinks
         return browser;
     }
 
-    private sealed class PopupsToDefaultBrowser : LifeSpanHandler
+    private sealed class PopupsToDefaultBrowser : BrowserLifetime.TrackedLifeSpan
     {
         protected override bool OnBeforePopup(CefBrowser browser, CefFrame frame, string targetUrl, string targetFrameName,
             CefWindowOpenDisposition targetDisposition, bool userGesture, CefPopupFeatures popupFeatures, CefWindowInfo windowInfo,

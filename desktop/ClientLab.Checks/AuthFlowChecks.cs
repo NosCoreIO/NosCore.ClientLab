@@ -64,9 +64,80 @@ internal static class AuthFlowChecks
         using (var revoked = new GameforgeSignIn(new JsonObject(), keptIdentity, keptServer))
             try { await revoked.ResumeAsync(kept); throw new Exception("A revoked Gameforge token was restored."); }
             catch (GameforgeAuthentication.SessionExpiredException) { }
+        await KeptSignInChecksAsync();
         Console.WriteLine("PASS: official identity provider is shared through sign-in and account-bound launch, failed verification stops code creation, and consumed sessions cannot be reused.");
         Console.WriteLine("PASS: trusted launcher sign-in survives issuing a code and performs fresh verification for each subsequent launch; a rejected token reports an expired sign-in.");
         Console.WriteLine("PASS: a kept Gameforge token restores the sign-in after a restart without the password, and a revoked one asks to sign in again.");
+    }
+
+    private static async Task KeptSignInChecksAsync()
+    {
+        var clock = new Clock();
+        var identity = new Identity(); var server = new Server(identity);
+        var credentials = new JsonObject { ["email"] = "test@example.invalid", ["password"] = "mock-only", ["blackbox"] = "tra:mock" };
+        using (var kept = new GameforgeAuthentication(new JsonObject(), server, identity) { RetainSessions = true, Clock = clock })
+        {
+            var login = await kept.LoginAsync(credentials, identity.UserAgent);
+            clock.Now += TimeSpan.FromMinutes(20);
+            var result = await kept.LaunchAsync(new JsonObject { ["sessionId"] = login["sessionId"]!.DeepClone(), ["accountId"] = Server.Account }, identity.UserAgent, retainSession: true);
+            Check(result["code"]?.ToString() == "mock-code", "A password sign-in kept for Play was dropped after 15 minutes although Gameforge still accepts it.");
+        }
+        using (var unused = new GameforgeAuthentication(new JsonObject(), server, identity) { Clock = clock })
+        {
+            var login = await unused.LoginAsync(credentials, identity.UserAgent);
+            clock.Now += TimeSpan.FromMinutes(20);
+            try { await unused.LaunchAsync(new JsonObject { ["sessionId"] = login["sessionId"]!.DeepClone(), ["accountId"] = Server.Account }, identity.UserAgent); throw new Exception("An unused web sign-in outlived its 15 minutes."); }
+            catch (GameforgeAuthentication.SessionExpiredException) { }
+        }
+
+        var refusing = new Server(identity) { RefusePassword = true };
+        using (var wrong = new GameforgeSignIn(new JsonObject(), identity, refusing))
+            try { await wrong.SignInAsync("test@example.invalid", "typo"); throw new Exception("A refused password signed in."); }
+            catch (GameforgeSignIn.CredentialsRefusedException) { }
+
+        var starts = 0;
+        var deferred = new DeferredGameforgeIdentity(identity.InstallationId, identity.UserAgent, async () => { starts++; await Task.Yield(); return identity; });
+        using (var resumed = new GameforgeSignIn(new JsonObject(), deferred, server))
+        {
+            await resumed.ResumeAsync("mock-token");
+            Check(starts == 0 && resumed.Stage == SignInStage.ChooseAccount, "Resuming a kept sign-in started the identity browser.");
+            await resumed.ChooseAccountAsync(Server.Account);
+            await resumed.ChooseAccountAsync(Server.Account);
+            Check(starts == 1, "A launch code did not start the identity browser exactly once.");
+        }
+
+        var gate = new TaskCompletionSource<IGameforgeIdentity>();
+        var shared = new DeferredGameforgeIdentity(identity.InstallationId, null, () => { starts++; return gate.Task; });
+        try { _ = shared.UserAgent; throw new Exception("An identity browser that has not started reported a user agent."); }
+        catch (InvalidOperationException) { }
+        starts = 0;
+        using var http = new HttpClient();
+        var first = shared.CreateAsync(http); var second = shared.CreateAsync(http);
+        gate.SetResult(identity);
+        await Task.WhenAll(first, second);
+        Check(starts == 1 && shared.KnownUserAgent == identity.UserAgent, "Two requests while the identity browser started created two browsers.");
+
+        var attempts = 0;
+        var flaky = new DeferredGameforgeIdentity(identity.InstallationId, null, async () => { await Task.Yield(); if (++attempts == 1) throw new TimeoutException("not ready"); return identity; });
+        try { await flaky.CreateAsync(http); throw new Exception("A failed identity browser reported success."); }
+        catch (TimeoutException) { }
+        await flaky.CreateAsync(http);
+        Check(attempts == 2, "An identity browser that failed to start was not started again by a later request.");
+
+        var moved = new DeferredGameforgeIdentity("cccccccc-1111-2222-3333-dddddddddddd", null, () => Task.FromResult<IGameforgeIdentity>(identity));
+        try { await moved.CreateAsync(http); throw new Exception("A fingerprint for another installation ID was used."); }
+        catch (InvalidOperationException error) when (error.Message.Contains("installation ID")) { }
+
+        Check(System.Text.Json.JsonSerializer.Deserialize<SavedSession>("{\"Token\":\"t\",\"AccountId\":\"a\"}") == new SavedSession("t", "a") &&
+              System.Text.Json.JsonSerializer.Deserialize<SavedCredentials>("{\"Email\":\"e\",\"Password\":\"p\"}") == new SavedCredentials("e", "p"),
+              "Sign-ins saved by an earlier launcher no longer load.");
+        Console.WriteLine("PASS: a password sign-in stays usable for Play past 15 minutes, a refused password is told apart, and the identity browser starts once, only when a fingerprint is needed, never for another installation.");
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private static void Check(bool condition, string error) { if (!condition) throw new Exception(error); }
@@ -85,7 +156,7 @@ internal static class AuthFlowChecks
     {
         public const string Account = "25222222-3333-4444-5555-666666666666";
         public int Codes, SignIns;
-        public bool RejectIdentity, TokenExpired, RefuseCode, TokenRevoked;
+        public bool RejectIdentity, TokenExpired, RefuseCode, TokenRevoked, RefusePassword;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             JsonNode? body = request.Content is null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellationToken));
@@ -95,6 +166,7 @@ internal static class AuthFlowChecks
             var path = request.RequestUri!.AbsolutePath;
             if (path.EndsWith("/clientversioninfo.json")) return Json(200, "{\"version\":\"3.0.4.2238\"}");
             Check(request.Headers.GetValues("TNT-Installation-Id").Single() == identity.InstallationId, "Provider installation changed.");
+            if (path.EndsWith("/sessions") && RefusePassword) return Json(401, "{\"errorTypes\":[\"CREDENTIALS_INVALID\"]}");
             if (path.EndsWith("/sessions")) { SignIns++; return Json(201, "{\"token\":\"mock-token\"}"); }
             if (TokenRevoked) return Json(401, "{\"errorTypes\":[\"UNAUTHORIZED\"]}");
             Check(request.Headers.Authorization?.Parameter == "mock-token", "Session token changed.");
