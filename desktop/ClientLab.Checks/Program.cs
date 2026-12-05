@@ -97,6 +97,7 @@ Console.WriteLine("PASS: manifest paths, relocated leaf discovery, and cancellat
 await CaptchaChecks.RunAsync();
 await ProofOfWorkChecks.RunAsync();
 await AuthFlowChecks.RunAsync();
+await LoginVaultChecks.RunAsync();
 await BrowserIdentityChecks.RunAsync();
 await BuildWorkspaceChecks.RunAsync();
 await GameSettingsChecks.RunAsync();
@@ -128,23 +129,23 @@ if (OperatingSystem.IsWindows())
         await vault.SaveAsync("other@example.invalid", "updated-test-password");
         Check((await vault.ReadAsync())?.Email == "other@example.invalid", "Credential vault update failed.");
         var sessions = new CredentialStore(vaultDirectory, "session");
-        await sessions.SaveAsync("session", new SavedSession("test-token", "test-account"));
-        Check(await sessions.ReadAsync<SavedSession>() == new SavedSession("test-token", "test-account") && (await vault.ReadAsync())?.Email == "other@example.invalid",
+        await sessions.SaveAsync("session", new SavedSession("test-token", "test-account"), AccountsJsonContext.Default.SavedSession);
+        Check(await sessions.ReadAsync(AccountsJsonContext.Default.SavedSession) == new SavedSession("test-token", "test-account") && (await vault.ReadAsync())?.Email == "other@example.invalid",
             "The kept Gameforge session did not round-trip beside the saved account.");
         await sessions.DeleteAsync();
-        Check(await sessions.ReadAsync<SavedSession>() is null && await vault.ReadAsync() is not null, "Forgetting the session touched the saved account.");
+        Check(await sessions.ReadAsync(AccountsJsonContext.Default.SavedSession) is null && await vault.ReadAsync() is not null, "Forgetting the session touched the saved account.");
         // Several remembered logins: an index, and each login's own credentials and session beside the original entries.
         var logins = new CredentialStore(vaultDirectory, "logins");
         var second = new CredentialStore(vaultDirectory, "credentials/0123456789abcdef");
         var secondSession = new CredentialStore(vaultDirectory, "session/0123456789abcdef");
-        await logins.SaveAsync("logins", new SavedLogins([new("other@example.invalid", ""), new("second@example.invalid", "0123456789abcdef")], "second@example.invalid"));
+        await logins.SaveAsync("logins", new SavedLogins([new("other@example.invalid", ""), new("second@example.invalid", "0123456789abcdef")], "second@example.invalid"), AccountsJsonContext.Default.SavedLogins);
         await second.SaveAsync("second@example.invalid", "second-password");
-        await secondSession.SaveAsync("session", new SavedSession("second-token", "second-account"));
-        var index = await logins.ReadAsync<SavedLogins>();
+        await secondSession.SaveAsync("session", new SavedSession("second-token", "second-account"), AccountsJsonContext.Default.SavedSession);
+        var index = await logins.ReadAsync(AccountsJsonContext.Default.SavedLogins);
         Check(index is { Last: "second@example.invalid", Logins.Count: 2 } && index.Logins[1] == new SavedLogin("second@example.invalid", "0123456789abcdef"),
             "The remembered logins did not round-trip.");
         Check((await vault.ReadAsync())?.Email == "other@example.invalid" && (await second.ReadAsync())?.Password == "second-password" &&
-              (await secondSession.ReadAsync<SavedSession>())?.Token == "second-token", "A second login's entries were not kept apart from the first.");
+              (await secondSession.ReadAsync(AccountsJsonContext.Default.SavedSession))?.Token == "second-token", "A second login's entries were not kept apart from the first.");
         await second.DeleteAsync(); await secondSession.DeleteAsync();
         Check(await second.ReadAsync() is null && await vault.ReadAsync() is not null, "Forgetting a second login touched the first.");
         await vault.DeleteAsync();

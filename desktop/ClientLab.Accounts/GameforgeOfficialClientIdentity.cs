@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
-namespace NosCore.ClientLab.Launcher.Services;
+namespace NosCore.ClientLab.Accounts;
 
 /// <summary>
 /// Reads the device identity (<c>x-game</c>/<c>x-vec</c>) that the official Gameforge client registered

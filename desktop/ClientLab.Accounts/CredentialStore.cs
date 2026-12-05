@@ -4,8 +4,9 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
-namespace NosCore.ClientLab.Launcher.Services;
+namespace NosCore.ClientLab.Accounts;
 
 public sealed record SavedCredentials(string Email, string Password);
 
@@ -21,16 +22,18 @@ public sealed record SavedLogin(string Email, string Key);
 public sealed record SavedLogins(List<SavedLogin> Logins, string? Last);
 
 /// <summary>Stores credentials in the user's OS vault, never in launcher settings or release files.</summary>
-public sealed class CredentialStore(string dataDirectory, string kind = "credentials")
+public sealed class CredentialStore(string dataDirectory, string kind = "credentials", string targetPrefix = CredentialStore.DefaultTargetPrefix) : ISecretStore
 {
-    private readonly string target = "NosCore.ClientLab/" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(dataDirectory))))[..16]
+    public const string DefaultTargetPrefix = "NosCore.ClientLab";
+
+    private readonly string target = targetPrefix + "/" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(dataDirectory))))[..16]
         + (kind == "credentials" ? "" : "/" + kind);
 
-    public Task<SavedCredentials?> ReadAsync() => ReadAsync<SavedCredentials>();
+    public Task<SavedCredentials?> ReadAsync() => ReadAsync(AccountsJsonContext.Default.SavedCredentials);
 
-    public Task SaveAsync(string email, string password) => SaveAsync(email, new SavedCredentials(email, password));
+    public Task SaveAsync(string email, string password) => SaveAsync(email, new SavedCredentials(email, password), AccountsJsonContext.Default.SavedCredentials);
 
-    public async Task<T?> ReadAsync<T>() where T : class
+    public async Task<T?> ReadAsync<T>(JsonTypeInfo<T> type) where T : class
     {
         string? value;
         if (OperatingSystem.IsWindows())
@@ -53,12 +56,12 @@ public sealed class CredentialStore(string dataDirectory, string kind = "credent
         }
         else if (OperatingSystem.IsMacOS()) value = MacRead();
         else value = await SecretToolAsync(["lookup", "service", target]);
-        return string.IsNullOrWhiteSpace(value) ? null : JsonSerializer.Deserialize<T>(value);
+        return string.IsNullOrWhiteSpace(value) ? null : JsonSerializer.Deserialize(value, type);
     }
 
-    public async Task SaveAsync<T>(string userName, T value)
+    public async Task SaveAsync<T>(string userName, T value, JsonTypeInfo<T> type)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(value);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, type);
         try
         {
             if (OperatingSystem.IsWindows())
