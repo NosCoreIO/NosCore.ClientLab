@@ -67,6 +67,8 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     scene: 'A1 ?? ?? ?? ?? 8B 00 8B 70 ?? 8D 86',
     player: 'A1 ?? ?? ?? ?? 8B 00 3B 78 ?? 0F 84',
     inventory: 'A1 ?? ?? ?? ?? 8B 00 8B 80 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 7D ?? ?? 75',
+    // The inventory reading the list of its open pocket: `mov al, [ebx + tab]; mov eax, [ebx + eax*4 + pockets]`.
+    pockets: '33 C0 8A 83 ?? ?? 00 00 8B 84 83 ?? ?? 00 00 E8',
     mates: 'A1 ?? ?? ?? ?? 8B 00 8B 10 FF 52 ?? 6A ?? A1',
     buffs: 'A1 ?? ?? ?? ?? 8B 00 8B 80 ?? ?? ?? ?? 8B 10 FF 52 ?? E8',
     skills: 'A1 ?? ?? ?? ?? 8B 00 8B 80 ?? ?? ?? ?? 8B D3 E8 ?? ?? ?? ?? 8B D8',
@@ -134,6 +136,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     if (api) return api;
     api = {
       scene: global(SIG.scene), player: global(SIG.player), inventory: global(SIG.inventory), mates: global(SIG.mates),
+      pockets: (() => { const site = scan(SIG.pockets); return site ? u32(site + 11) : 0; })(),
       buffs: global(SIG.buffs), skills: global(SIG.skills), skillUi: global(SIG.skillUi),
       mateManager: global(SIG.mateManager), targetUi: global(SIG.targetUi),
       preWalk: scan(SIG.preWalk), walk: scan(SIG.walk), interact: scan(SIG.interact), armSkill: scan(SIG.armSkill),
@@ -208,31 +211,22 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     return out;
   }
 
+  // The equipment, main and etc. pockets: one list each, indexed by slot, empty slots nil.
+  const pocketLists = (inv) => { const first = need(resolve().pockets, 'inventory pockets not found in this build'); return [first, first + 4, first + 8].map((o) => ptr(inv + o)); };
   function inventoryItems() {
     const inv = obj('inventory'), out = [];
     if (!inv) return out;
-    for (const pocket of [0x228, 0x22c, 0x230]) {
-      const list = ptr(inv + pocket);
+    for (const list of pocketLists(inv)) {
       for (let i = 0, n = listCount(list); i < n; i++) {
-        const item = ptr(listItem(list, i)), def = ptr(item + 0x08);
+        const item = ptr(listItem(list, i)), def = item && ptr(item + 0x08);
         if (item && def) out.push({ item, def });
       }
     }
     return out;
   }
   function inventory() {
-    const inv = obj('inventory'), out = [];
-    if (!inv) return out;
-    for (const pocket of [0x228, 0x22c, 0x230]) {
-      const list = ptr(inv + pocket);
-      for (let i = 0, n = listCount(list); i < n; i++) {
-        const item = ptr(listItem(list, i)), def = ptr(item + 0x08);
-        if (!item || !def) continue;
-        out.push({ vnum: i32(def + 0x30), pocket: s8(item + 0x1c), slot: s16(item + 0x1e), amount: s16(item + 0x20),
-          name: str(ptr(def + 0x38)) });
-      }
-    }
-    return out;
+    return inventoryItems().map(({ item, def }) => ({ vnum: i32(def + 0x30), pocket: s8(item + 0x1c), slot: s16(item + 0x1e),
+      amount: s16(item + 0x20), name: str(ptr(def + 0x38)) }));
   }
 
   function skills() {
@@ -407,10 +401,12 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       call(resolve().dialogButton, box, yes ? buttons.yes : buttons.no);
       return { answered: d, choice: yes ? 'yes' : 'no' };
     },
+    // A floor click also orders the mates in control to the cell; their ptctl is what makes them follow.
     walk({ x, y }) {
       const mgr = player();
       call(resolve().preWalk, mgr);
       call(resolve().walk, mgr, ((y & 0xffff) << 16) | (x & 0xffff), 0, [1]);
+      return { mates: mateList().length ? moveMates(x, y) : [] };
     },
     select({ id }) { selectEntity(need(entity(id), `no entity ${id} on this map`)); },
     // What a click on a monster, NPC or player does: select it, walk up to it, then attack or talk with the armed skill.
@@ -457,13 +453,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       });
     },
     // What a floor click orders the mates in control: the mate walks to the cell.
-    pet_move({ x, y, pet }) {
-      return orderMates(pet, 'move', (ai) => {
-        call(resolve().mateStop, ai);
-        call(resolve().mateMove, ai, ((y & 0xffff) << 16 | (x & 0xffff)) >>> 0, 0, [1, 1]);
-        return { ordered: true };
-      });
-    },
+    pet_move({ x, y, pet }) { return moveMates(x, y, pet); },
     // The reward window's Draw Item button: a talk window left open would swallow the click, so it is closed first.
     draw_item() {
       const w = need(obj('rewardWindow'), 'no reward window');
@@ -492,6 +482,11 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
   function mates() {
     return mateList().map(({ ai, e }) => ({ ...entityInfo(e), order: u8(ai + MATE.order), stance: u8(ai + MATE.stance) }));
   }
+  const moveMates = (x, y, pet) => orderMates(pet, 'move', (ai) => {
+    call(resolve().mateStop, ai);
+    call(resolve().mateMove, ai, ((y & 0xffff) << 16 | (x & 0xffff)) >>> 0, 0, [1, 1]);
+    return { ordered: true };
+  });
   // Runs the order on each chosen mate a click would order, and reports the ones it would skip.
   function orderMates(pet, kind, order) {
     const all = mateList();

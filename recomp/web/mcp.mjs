@@ -751,7 +751,7 @@ const TOOLS = [
   { name: 'skills', description: 'Learned skills with cast id, range, area, MP cost and whether each is off cooldown.', inputSchema: obj(), run: () => control({ op: 'skills' }).then(json) },
   { name: 'inventory', description: 'Inventory items (vnum, pocket, slot, amount, name).', inputSchema: obj(), run: () => control({ op: 'inventory' }).then(json) },
   { name: 'map_grid', description: 'The walkability grid of the current map: one row string per y, "." walkable, "#" blocked.', inputSchema: obj(), run: () => control({ op: 'grid' }).then(json) },
-  { name: 'walk', description: 'Walk to a cell like a floor click (standing up first if sitting). Waits for arrival unless wait is false.',
+  { name: 'walk', description: 'Walk to a cell like a floor click (standing up first if sitting); the mates in control follow as they do on a click (a mate in a busy stance stays, as it does for a click). Waits for arrival unless wait is false.',
     inputSchema: obj({ x: { type: 'integer' }, y: { type: 'integer' }, wait: { type: 'boolean' }, timeout: { type: 'number', description: 'Seconds' },
       through_portal: { type: 'boolean', description: 'Allow a cell on or next to a portal (refused otherwise)' } }, ['x', 'y']),
     run: (a) => walk(a).then(json) },

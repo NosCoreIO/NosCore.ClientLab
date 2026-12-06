@@ -378,8 +378,15 @@ uint32_t guest_call(CPU* c, uint32_t fn, int n, ...) {
 /* Delphi's register convention: the first three arguments in EAX, EDX and ECX, the rest pushed left to right and
    popped by the callee. Leaves c->pend set like guest_call when an exception jumps past the call. */
 uint32_t guest_call_register(CPU* c, uint32_t fn, uint32_t a, uint32_t d, uint32_t cx, int n, const uint32_t* stack) {
+    return guest_call_register_from(c, fn, 0, a, d, cx, n, stack);
+}
+
+/* As guest_call_register, with ret as the return address the callee sees (0 for a sentinel outside the image). */
+uint32_t guest_call_register_from(CPU* c, uint32_t fn, uint32_t ret, uint32_t a, uint32_t d, uint32_t cx, int n,
+                                  const uint32_t* stack) {
     uint32_t save_esp = c->esp, saved[4] = {c->ebx, c->esi, c->edi, c->ebp};
-    uint32_t sentinel = SENTINEL_BASE + 16 * ++sentinel_depth;
+    uint32_t sentinel = ret ? ret : SENTINEL_BASE + 16 * (sentinel_depth + 1);
+    sentinel_depth++;
     c->esp = (c->esp - 16) & ~3u;
     for (int k = 0; k < n; k++) PUSH(stack[k]);
     PUSH(sentinel);
