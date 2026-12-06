@@ -407,10 +407,12 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       call(resolve().dialogButton, box, yes ? buttons.yes : buttons.no);
       return { answered: d, choice: yes ? 'yes' : 'no' };
     },
+    // A floor click also orders the mates in control to the cell; their ptctl is what makes them follow.
     walk({ x, y }) {
       const mgr = player();
       call(resolve().preWalk, mgr);
       call(resolve().walk, mgr, ((y & 0xffff) << 16) | (x & 0xffff), 0, [1]);
+      return { mates: mateList().length ? moveMates(x, y) : [] };
     },
     select({ id }) { selectEntity(need(entity(id), `no entity ${id} on this map`)); },
     // What a click on a monster, NPC or player does: select it, walk up to it, then attack or talk with the armed skill.
@@ -457,13 +459,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       });
     },
     // What a floor click orders the mates in control: the mate walks to the cell.
-    pet_move({ x, y, pet }) {
-      return orderMates(pet, 'move', (ai) => {
-        call(resolve().mateStop, ai);
-        call(resolve().mateMove, ai, ((y & 0xffff) << 16 | (x & 0xffff)) >>> 0, 0, [1, 1]);
-        return { ordered: true };
-      });
-    },
+    pet_move({ x, y, pet }) { return moveMates(x, y, pet); },
     // The reward window's Draw Item button: a talk window left open would swallow the click, so it is closed first.
     draw_item() {
       const w = need(obj('rewardWindow'), 'no reward window');
@@ -492,6 +488,11 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
   function mates() {
     return mateList().map(({ ai, e }) => ({ ...entityInfo(e), order: u8(ai + MATE.order), stance: u8(ai + MATE.stance) }));
   }
+  const moveMates = (x, y, pet) => orderMates(pet, 'move', (ai) => {
+    call(resolve().mateStop, ai);
+    call(resolve().mateMove, ai, ((y & 0xffff) << 16 | (x & 0xffff)) >>> 0, 0, [1, 1]);
+    return { ordered: true };
+  });
   // Runs the order on each chosen mate a click would order, and reports the ones it would skip.
   function orderMates(pet, kind, order) {
     const all = mateList();
