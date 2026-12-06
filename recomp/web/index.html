@@ -130,6 +130,8 @@
   const status = document.getElementById('status');
   const log = document.getElementById('log');
   let worker = null, renderer = null, packetSends = Promise.resolve();
+  // A host without the packet logger answers 404: the page keeps its own log for the tools and stops sending.
+  let hostKeepsPackets = true;
   let frames = 0, last = performance.now();
   let startupFailed = false;
   // Read by the desktop game window for its title (frames shown per second) and to size itself to the game.
@@ -339,7 +341,7 @@
       placeWebFrame();
     } else if (m.type === 'packet') {
       recordPacket(m.kind === 0 ? 'send' : 'recv', m.raw);
-      packetSends = packetSends.then(() => fetch('/packets', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(m)})).then(response=>{if(!response.ok)throw Error('Packet log write failed: '+response.status);}).catch(error=>console.error(error.message));
+      if (hostKeepsPackets) packetSends = packetSends.then(() => hostKeepsPackets ? fetch('/packets', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(m)}) : null).then(response=>{if(response?.status===404){hostKeepsPackets=false;return;}if(response&&!response.ok)throw Error('Packet log write failed: '+response.status);}).catch(error=>console.error(error.message));
     } else if (m.type === 'sound') {
       sound(m);
     } else if (m.type === 'splash') {
