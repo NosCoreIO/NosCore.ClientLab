@@ -15,12 +15,14 @@ namespace NosCore.ClientLab.Launcher.Services;
 public sealed class GameFiles
 {
     public const int DownloadWorkers = 6;
+    public const int DownloadAttempts = 4;
     private readonly Func<JsonNode, CancellationToken, Task<HttpResponseMessage>> fetch;
     private readonly Action<string> log;
     private readonly Action<string, double> status;
+    private readonly TimeSpan retryDelay;
 
-    public GameFiles(Func<JsonNode, CancellationToken, Task<HttpResponseMessage>> fetch, Action<string> log, Action<string, double> status)
-    { this.fetch = fetch; this.log = log; this.status = status; }
+    public GameFiles(Func<JsonNode, CancellationToken, Task<HttpResponseMessage>> fetch, Action<string> log, Action<string, double> status, TimeSpan? retryDelay = null)
+    { this.fetch = fetch; this.log = log; this.status = status; this.retryDelay = retryDelay ?? TimeSpan.FromSeconds(2); }
 
     public int Downloaded { get; private set; }
     public int Linked { get; private set; }
@@ -91,41 +93,63 @@ public sealed class GameFiles
         await Parallel.ForEachAsync(pending.OrderByDescending(entry => entry["size"]!.GetValue<long>()),
             new ParallelOptions { MaxDegreeOfParallelism = DownloadWorkers, CancellationToken = token }, async (entry, cancellation) =>
             {
-                var name = entry["file"]!.GetValue<string>(); var sha1 = entry["sha1"]!.GetValue<string>(); var size = entry["size"]!.GetValue<long>();
-                var target = Path.Combine(client, name); var temporary = target + ".part";
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
-                long written = 0;
-                try
+                var name = entry["file"]!.GetValue<string>();
+                for (var attempt = 1; ; attempt++)
                 {
-                    using (var response = await fetch(entry, cancellation))
+                    try
                     {
-                        response.EnsureSuccessStatusCode();
-                        await using var input = await response.Content.ReadAsStreamAsync(cancellation);
-                        await using var output = File.Create(temporary);
-                        var buffer = new byte[256 * 1024]; int length;
-                        while ((length = await input.ReadAsync(buffer, cancellation)) > 0)
-                        {
-                            hash.AppendData(buffer, 0, length);
-                            await output.WriteAsync(buffer.AsMemory(0, length), cancellation);
-                            written += length; Interlocked.Add(ref received, length);
-                            if (written > size) throw new InvalidDataException($"{name} is larger than its published size.");
-                        }
+                        await DownloadAsync(client, entry, bytes => Interlocked.Add(ref received, bytes), cancellation);
+                        break;
                     }
-                    if (written != size || Convert.ToHexStringLower(hash.GetHashAndReset()) != sha1)
-                        throw new InvalidDataException($"Checksum mismatch for {name}. The downloaded file was not installed.");
-                    File.Move(temporary, target, overwrite: true);
-                }
-                catch
-                {
-                    Interlocked.Add(ref received, -written);
-                    try { File.Delete(temporary); } catch (IOException) { }
-                    throw;
+                    // A dropped connection, a CDN hiccup or a truncated body fails one file of thousands; trying that
+                    // file again is cheaper than restarting the whole preparation.
+                    catch (Exception error) when (attempt < DownloadAttempts && !cancellation.IsCancellationRequested &&
+                        error is HttpRequestException or IOException or InvalidDataException or TaskCanceledException)
+                    {
+                        log($"Download of {name} failed ({error.Message}); retrying ({attempt}/{DownloadAttempts - 1}).");
+                        Report();
+                        await Task.Delay(retryDelay * attempt, cancellation);
+                    }
                 }
                 lock (this) Downloaded++;
                 Interlocked.Increment(ref finished);
                 log("Downloaded " + name);
                 Report();
             });
+    }
+
+    private async Task DownloadAsync(string client, JsonNode entry, Action<long> progress, CancellationToken token)
+    {
+        var name = entry["file"]!.GetValue<string>(); var sha1 = entry["sha1"]!.GetValue<string>(); var size = entry["size"]!.GetValue<long>();
+        var target = Path.Combine(client, name); var temporary = target + ".part";
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        long written = 0;
+        try
+        {
+            using (var response = await fetch(entry, token))
+            {
+                response.EnsureSuccessStatusCode();
+                await using var input = await response.Content.ReadAsStreamAsync(token);
+                await using var output = File.Create(temporary);
+                var buffer = new byte[256 * 1024]; int length;
+                while ((length = await input.ReadAsync(buffer, token)) > 0)
+                {
+                    hash.AppendData(buffer, 0, length);
+                    await output.WriteAsync(buffer.AsMemory(0, length), token);
+                    written += length; progress(length);
+                    if (written > size) throw new InvalidDataException($"{name} is larger than its published size.");
+                }
+            }
+            if (written != size || Convert.ToHexStringLower(hash.GetHashAndReset()) != sha1)
+                throw new InvalidDataException($"Checksum mismatch for {name}. The downloaded file was not installed.");
+            File.Move(temporary, target, overwrite: true);
+        }
+        catch
+        {
+            progress(-written);
+            try { File.Delete(temporary); } catch (IOException) { }
+            throw;
+        }
     }
 
     private static void Install(string target, Action<string> create)

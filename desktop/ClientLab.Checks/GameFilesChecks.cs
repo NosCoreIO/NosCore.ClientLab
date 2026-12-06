@@ -53,12 +53,29 @@ internal static class GameFilesChecks
             var third = Path.Combine(root, "v3", "client");
             try
             {
-                await new GameFiles(Fetch, _ => { }, (_, _) => { }).SyncAsync(third, "v3", new JsonArray(Entry("big.bin", big)), [], "", CancellationToken.None);
+                await new GameFiles(Fetch, _ => { }, (_, _) => { }, TimeSpan.Zero).SyncAsync(third, "v3", new JsonArray(Entry("big.bin", big)), [], "", CancellationToken.None);
                 throw new Exception("A corrupted download was installed.");
             }
             catch (InvalidDataException) { }
             Check(!File.Exists(Path.Combine(third, "big.bin")) && !File.Exists(Path.Combine(third, "big.bin.part")), "A rejected download left files behind.");
-            Console.WriteLine("PASS: patches link unchanged game files, download only changed ones in parallel, and reject corrupted or tampered files.");
+
+            // A file whose first attempts fail (server error, then a connection cut mid-body) is fetched again.
+            var flaky = 0;
+            async Task<HttpResponseMessage> Flaky(JsonNode entry, CancellationToken token)
+            {
+                await Task.Yield();
+                return ++flaky switch
+                {
+                    1 => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+                    2 => throw new HttpRequestException("connection reset"),
+                    _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(same) },
+                };
+            }
+            var fourth = Path.Combine(root, "v4", "client");
+            var retried = new GameFiles(Flaky, _ => { }, (_, _) => { }, TimeSpan.Zero);
+            await retried.SyncAsync(fourth, "v4", new JsonArray(Entry("data/same.NOS", same)), [], "", CancellationToken.None);
+            Check(flaky == 3 && retried.Downloaded == 1 && File.ReadAllBytes(Path.Combine(fourth, "data/same.NOS")).SequenceEqual(same), "A failed download was not retried.");
+            Console.WriteLine("PASS: patches link unchanged game files, download only changed ones in parallel, retry failed downloads and reject corrupted or tampered files.");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
