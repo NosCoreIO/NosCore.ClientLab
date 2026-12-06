@@ -182,8 +182,15 @@ async function cdpPage(target) {
     ws.send(JSON.stringify({ id, method, params }));
   });
   let mouse = { x: 0, y: 0 };
-  const mouseEvent = (type, button = 'none', clickCount = 0) =>
-    send('Input.dispatchMouseEvent', { type, x: mouse.x, y: mouse.y, button, buttons: type === 'mousePressed' ? (button === 'right' ? 2 : 1) : 0, clickCount });
+  // Every event carries the buttons still down, as a real mouse's do: a move during a drag says the button is held,
+  // and a page that lets go of buttons a move no longer reports would otherwise end the drag on its first move.
+  const BUTTON_BITS = { left: 1, right: 2, middle: 4 };
+  let held = 0;
+  const mouseEvent = (type, button = 'none', clickCount = 0) => {
+    if (type === 'mousePressed') held |= BUTTON_BITS[button] ?? 0;
+    if (type === 'mouseReleased') held &= ~(BUTTON_BITS[button] ?? 0);
+    return send('Input.dispatchMouseEvent', { type, x: mouse.x, y: mouse.y, button, buttons: held, clickCount });
+  };
   const keyEvent = (type, key) => {
     const k = keyInfo(key);
     return send('Input.dispatchKeyEvent', { type: type === 'keyDown' && !k.text ? 'rawKeyDown' : type, key: k.key, code: k.code,
@@ -311,6 +318,24 @@ async function click([x, y], { button = 'left', double = false, layout: scaled =
     await sleep(double ? 25 : 150);
     await page.mouse.up({ button });
     if (double) await sleep(25);
+  }
+}
+
+// Press at the first point, move there in steps with the button held, and release at the second, as a hand drags an
+// item from the inventory onto a window or the floor.
+async function drag([x, y], [x2, y2], { button = 'left', steps = 10 } = {}) {
+  await ensurePage();
+  const o = await canvasOrigin();
+  const at = (px, py) => [o.x + px / o.dpr, o.y + py / o.dpr];
+  await page.mouse.move(...at(x, y), { steps: 5 });
+  await sleep(300);
+  await page.mouse.down({ button });
+  try {
+    await sleep(200);
+    await page.mouse.move(...at(x2, y2), { steps });
+    await sleep(300);
+  } finally {
+    await page.mouse.up({ button });
   }
 }
 
@@ -837,6 +862,10 @@ const TOOLS = [
   { name: 'click', description: 'Click the game screen at [x,y] in screenshot pixels, for windows and dialogues.',
     inputSchema: obj({ x: { type: 'integer' }, y: { type: 'integer' }, button: { type: 'string', enum: ['left', 'right'] }, double: { type: 'boolean' } }, ['x', 'y']),
     run: (a) => click([a.x, a.y], a).then(() => json('clicked')) },
+  { name: 'drag', description: 'Drag with the mouse from [x,y] to [x2,y2] in screenshot pixels, the button held all the way, as for an item moved from the inventory onto a window, a slot or the floor.',
+    inputSchema: obj({ x: { type: 'integer' }, y: { type: 'integer' }, x2: { type: 'integer' }, y2: { type: 'integer' },
+      button: { type: 'string', enum: ['left', 'right'] }, steps: { type: 'integer', description: 'Moves between the two points (10 by default)' } }, ['x', 'y', 'x2', 'y2']),
+    run: (a) => drag([a.x, a.y], [a.x2, a.y2], a).then(() => json('dragged')) },
   { name: 'press_key', description: 'Press a key (Playwright key name, e.g. i, Escape, Enter, F1).',
     inputSchema: obj({ key: { type: 'string' } }, ['key']),
     run: async (a) => { await ensurePage(); await page.focus('#screen'); await page.keyboard.down(a.key); await sleep(120); await page.keyboard.up(a.key); return json('pressed'); } },
