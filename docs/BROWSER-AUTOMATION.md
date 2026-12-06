@@ -168,6 +168,7 @@ a fixed address. `{op: 'api'}` lists what this build resolved (0 = not found).
 | `{op:'npc_dialog'}`, `{op:'talk_choose', index, text}`, `{op:'close_npc_dialog'}` | Whether the NPC talk window is open with its lines and the command each sends, a click on one line, and ending the talk by clicking its last line (End Dialogue), which sends what the server waits for, such as the `n_run` that spawns a time-space room (`interact` and `draw_item` end a leftover talk first) |
 | `{op:'offer'}`, `{op:'answer_offer', accept}` | The offer window a talk line such as Get Quest opens instead of sending its command, and its buttons: accept sends the command, otherwise back to the talk |
 | `{op:'reward_window'}`, `{op:'draw_item'}` | Whether the reward window (time-space score, raid box) is open and drawn, and its Draw Item button (closes a talk window first, which would swallow the click) |
+| `{op:'bazaar_window'}`, `{op:'bazaar_search', name, page}` | Whether the NosBazaar window is open, and a search: the name goes into its Name field, then page 0 presses Search and a later page does what the page arrows do; the client builds and sends `c_blist` |
 | `{op:'mates'}` | The mates the client drives: entity info plus their current order and stance |
 | `{op:'pet_attack', target, pet}` | A click on a monster with the mates in control: each mate (or only `pet`) attacks it until it dies or gets a new order |
 | `{op:'pet_move', x, y, pet}` | A floor click with the mates in control: each mate (or only `pet`) walks to the cell |

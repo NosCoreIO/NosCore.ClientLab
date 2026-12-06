@@ -130,6 +130,17 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     // The panel's quest button: for a quest the client counts as done it asks to collect the reward (Yes sends qt 4
     // <slot>), otherwise to give the quest up (Yes sends qt 3 <slot>); slot 5 only ever offers the reward.
     questButton: '53 56 8B D8 8B 83 F8 04 00 00 83 F8 FF 0F 8E ?? ?? ?? ?? 80 BB B0 00 00 00 00 0F 86',
+    // The rc_blist handler reaching the NosBazaar window behind this slot.
+    bazaarWindow: 'A1 ?? ?? ?? ?? 8B 00 E8 ?? ?? ?? ?? 8D 4D E8 33 D2 8B 45 FC 8B 18 FF 53 0C',
+    // The NosBazaar Search button handler: (window, button). It reads the Name field (`mov eax, [ebx + name]` at +0x49),
+    // refuses a one-letter name with a message, and asks for the first page.
+    bazaarSearch: '55 8B EC 33 C9 51 51 51 51 53 8B D8 33 C0 55 68 ?? ?? ?? ?? 64 FF 30 64 89 20 80 BB ?? ?? 00 00 00 ' +
+      '0F 85 ?? ?? ?? ?? 80 BB ?? ?? 00 00 00 0F 85 ?? ?? ?? ?? 33 D2 8B C3 E8 ?? ?? ?? ?? 33 D2 8B C3 E8 ?? ?? ?? ?? 8D 55 F8 8B 83',
+    // The NosBazaar previous-page arrow: it checks the page (+5) and the two waiting flags (+14, +23), lowers the page and
+    // calls the window's search with edx 0, which asks for the page the field holds.
+    bazaarPage: '53 8B D8 83 BB ?? ?? 00 00 00 7E ?? 80 BB ?? ?? 00 00 00 75 ?? 80 BB ?? ?? 00 00 00 75 ?? FF 8B ?? ?? 00 00 33 D2 8B C3 E8',
+    // An edit field's text setter: (edit, WideString); it stores the text with `lea eax, [ebx + text]` at +30.
+    setEditText: '53 56 8B F2 8B D8 33 C0 89 83 80 00 00 00 33 C0 89 83 8C 00 00 00 8D 43 74 E8',
   };
   let api = null;
   function resolve() {
@@ -158,6 +169,8 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       questWindow: global(SIG.questWindow),
       questPanel: (() => { const site = scan(SIG.questWindow); return site ? u32(site + 9) : 0; })(),
       questSelect: scan(SIG.questSelect), questButton: scan(SIG.questButton),
+      bazaarWindow: global(SIG.bazaarWindow), bazaarSearch: scan(SIG.bazaarSearch), bazaarPage: scan(SIG.bazaarPage),
+      setEditText: scan(SIG.setEditText),
     };
     return api;
   }
@@ -624,6 +637,47 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     return { quest: pick.quest, slot: pick.slot, dialogs: dialogs() };
   }
 
+  // The NosBazaar window: its Name field, the page it asks for and the flags it holds while it waits for an answer, read
+  // from the code that uses them.
+  function bazaar() {
+    const { bazaarWindow, bazaarSearch, bazaarPage } = resolve();
+    need(bazaarSearch && bazaarPage, 'NosBazaar search code not found in this build');
+    const w = need(ptr(bazaarWindow), 'no NosBazaar window');
+    return { w, name: u32(bazaarSearch + 0x4b), page: u32(bazaarPage + 5), waiting: [u32(bazaarPage + 14), u32(bazaarPage + 23)],
+      search: (bazaarPage + 45 + i32(bazaarPage + 41)) >>> 0 };
+  }
+  const bazaarOpen = () => { const w = ptr(resolve().bazaarWindow); return !!(w && u8(w + CONTROL.visible)); };
+
+  // A WideString the client's own code can copy: UTF-16 with its byte length in front.
+  const NAME_CHARS = 100;
+  let wideScratch = 0;
+  function wideText(text) {
+    if (text.length > NAME_CHARS) throw new Error(`at most ${NAME_CHARS} characters`);
+    wideScratch ||= call(need(resolve().newString, 'string allocator not found in this build'), 4 + 2 * NAME_CHARS + 2);
+    const p = wideScratch + 4;
+    dv().setUint32(p - 4, 2 * text.length, true);
+    for (let i = 0; i < text.length; i++) dv().setUint16(p + 2 * i, text.charCodeAt(i), true);
+    dv().setUint16(p + 2 * text.length, 0, true);
+    return p;
+  }
+
+  // Types the name into the Name field, then presses Search for the first page, or for a later page does what the page
+  // arrows do: set the page and run the window's search, which asks for it.
+  function bazaarSearch({ name = '', page = 0 }) {
+    if (!bazaarOpen()) throw new Error('the NosBazaar window is not open');
+    if (!Number.isInteger(page) || page < 0) throw new Error('page counts from 0');
+    const b = bazaar(), setText = need(resolve().setEditText, 'edit field code not found in this build');
+    if (b.waiting.some((o) => u8(b.w + o))) throw new Error('the NosBazaar window still waits for the answer to its last request');
+    const edit = need(ptr(b.w + b.name), 'the NosBazaar window has no Name field');
+    call(setText, edit, wideText(name));
+    if (page === 0) press(b.w, resolve().bazaarSearch, 0, 'Search');
+    else {
+      dv().setInt32(b.w + b.page, page, true);
+      call(b.search, b.w, 0);
+    }
+    return { name: wideString(ptr(edit + u8(setText + 32))), page: i32(b.w + b.page), waiting: b.waiting.some((o) => !!u8(b.w + o)) };
+  }
+
   // ---- requests ----
   function serve(req) {
     switch (req.op) {
@@ -645,6 +699,8 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       case 'time_space_start': return timeSpaceStart(req);
       case 'quests': return quests();
       case 'quest_button': return questButton(req);
+      case 'bazaar_window': return { open: bazaarOpen() };
+      case 'bazaar_search': return bazaarSearch(req);
       case 'api': return Object.fromEntries(Object.entries(resolve()).map(([k, v]) => [k, v >>> 0]));
       case 'read': {
         const n = Math.min(req.length >>> 0, 1 << 20);
