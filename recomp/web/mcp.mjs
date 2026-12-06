@@ -843,6 +843,14 @@ const TOOLS = [
   { name: 'quest_reward_or_give_up', description: 'Select a quest in the quest panel (by quest id or slot) and press the panel\'s quest button, as the clicks do. The client asks to confirm, and the box text in the result says which: for a quest whose objectives the client counts as done it asks to collect the reward (answer_dialog yes sends qt 4 <slot>), otherwise to give the quest up (yes sends qt 3 <slot>). In slot 5 it only ever offers the reward.',
     inputSchema: obj({ quest: { type: 'integer' }, slot: { type: 'integer' } }),
     run: (a) => { if (a.quest === undefined && a.slot === undefined) throw new Error('give a quest id or a slot'); return pressed({ op: 'quest_button', quest: a.quest, slot: a.slot }).then(json); } },
+  { name: 'bazaar_search', description: 'Search the open NosBazaar window: type name into its Name field (empty lists everything), then for page 0 press Search, or for a later page do what its page arrows do. The client builds and sends c_blist (listed under sent) and refuses a one-letter name with a message; received holds the rc_blist answer when it came within 5 s.',
+    inputSchema: obj({ name: { type: 'string' }, page: { type: 'integer', description: 'Page counted from 0, default 0' } }),
+    run: async (a) => {
+      const result = await pressed({ op: 'bazaar_search', name: a.name ?? '', page: a.page ?? 0 });
+      if (!result.sent?.length) return json(result);
+      const answer = await waitFor({ header: 'rc_blist', direction: 'recv', timeout: 5 }).catch(() => null);
+      return json({ ...result, received: answer?.raw ?? null });
+    } },
   { name: 'pets', description: 'The mates (pets and partners) the client drives: id, vnum, name, cell, HP %, current order and stance.',
     inputSchema: obj(), run: () => control({ op: 'mates' }).then(json) },
   { name: 'pet_attack', description: 'Order the mates to attack a monster, as a click on it with the mates in control does (the client then sends suctl). A monster with a dialog is hit this way only.',
