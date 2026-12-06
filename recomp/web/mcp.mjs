@@ -851,6 +851,11 @@ const TOOLS = [
       const answer = await waitFor({ header: 'rc_blist', direction: 'recv', timeout: 5 }).catch(() => null);
       return json({ ...result, received: answer?.raw ?? null });
     } },
+  { name: 'parcels', description: 'The received parcels the Postbox lists, by parcel id, and whether the Postbox is open.',
+    inputSchema: obj(), run: () => control({ op: 'parcels' }).then(json) },
+  { name: 'parcel_receive', description: 'Press Receive on a received parcel of the Postbox, as its button does (the client sends pcl 4 then pcl 2 with the parcel id). remove presses the row\'s delete button instead, which opens a Delete? box: answer_dialog yes sends pcl 5.',
+    inputSchema: obj({ id: { type: 'integer', description: 'Parcel id, from parcels' }, remove: { type: 'boolean' } }, ['id']),
+    run: (a) => pressed({ op: 'parcel_button', id: a.id, remove: !!a.remove }).then(json) },
   { name: 'pets', description: 'The mates (pets and partners) the client drives: id, vnum, name, cell, HP %, current order and stance.',
     inputSchema: obj(), run: () => control({ op: 'mates' }).then(json) },
   { name: 'pet_attack', description: 'Order the mates to attack a monster, as a click on it with the mates in control does (the client then sends suctl). A monster with a dialog is hit this way only.',

@@ -141,6 +141,12 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     bazaarPage: '53 8B D8 83 BB ?? ?? 00 00 00 7E ?? 80 BB ?? ?? 00 00 00 75 ?? 80 BB ?? ?? 00 00 00 75 ?? FF 8B ?? ?? 00 00 33 D2 8B C3 E8',
     // An edit field's text setter: (edit, WideString); it stores the text with `lea eax, [ebx + text]` at +30.
     setEditText: '53 56 8B F2 8B D8 33 C0 89 83 80 00 00 00 33 C0 89 83 8C 00 00 00 8D 43 74 E8',
+    // The parcel handler adding a received parcel to the Postbox behind this slot: (window, packet).
+    postbox: 'A1 ?? ?? ?? ?? 8B 00 8B D3 E8 ?? ?? ?? ?? A1 ?? ?? ?? ?? 8B 00 E8 ?? ?? ?? ?? 85 C0 7E',
+    // A received parcel row's Receive button: (row, button); it sends pcl 4 then pcl 2 with the parcel id.
+    parcelReceive: '55 8B EC 33 C9 51 51 51 51 53 8B D8 33 C0 55 68 ?? ?? ?? ?? 64 FF 30 64 89 20 33 D2 8B C3 E8 ?? ?? ?? ?? 8D 55 F8 8B 83 E8 00 00 00 0F BF 00',
+    // The row's delete button: (row, button); it opens a Delete? box whose yes answer is pcl 5 with the parcel id.
+    parcelDelete: '55 8B EC 6A 00 6A 00 53 56 8B F0 33 C0 55 68 ?? ?? ?? ?? 64 FF 30 64 89 20 A1 ?? ?? ?? ?? 8B 00 50 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 8B D8 8B 83 B0 00 00 00 05 B4 00 00 00',
   };
   let api = null;
   function resolve() {
@@ -171,6 +177,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       questSelect: scan(SIG.questSelect), questButton: scan(SIG.questButton),
       bazaarWindow: global(SIG.bazaarWindow), bazaarSearch: scan(SIG.bazaarSearch), bazaarPage: scan(SIG.bazaarPage),
       setEditText: scan(SIG.setEditText),
+      postbox: global(SIG.postbox), parcelReceive: scan(SIG.parcelReceive), parcelDelete: scan(SIG.parcelDelete),
     };
     return api;
   }
@@ -678,6 +685,44 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     return { name: wideString(ptr(edit + u8(setText + 32))), page: i32(b.w + b.page), waiting: b.waiting.some((o) => !!u8(b.w + o)) };
   }
 
+  // The Postbox keeps its received parcels in the list at +0xf8, one row per parcel; a row's record (+0xe8) starts with
+  // the parcel id.
+  const POSTBOX = { received: 0xf8 }, PARCEL_ROW = { record: 0xe8 };
+  function parcelRows() {
+    const w = need(obj('postbox'), 'no Postbox'), handler = need(resolve().parcelReceive, 'parcel Receive code not found in this build');
+    const list = need(ptr(w + POSTBOX.received), 'the Postbox has no received-parcel list'), rows = [], seen = new Set([list]);
+    for (let queue = [list], head = 0; head < queue.length && head < 4096; head++) {
+      const children = ptr(queue[head] + CONTROL.children);
+      for (let i = 0, n = listCount(children); i < n; i++) {
+        const c = listItem(children, i);
+        if (!c || seen.has(c)) continue;
+        seen.add(c);
+        if (u32(c + CONTROL.onClick) === handler) {
+          const row = u32(c + CONTROL.onClickSelf), record = ptr(row + PARCEL_ROW.record);
+          if (record) rows.push({ id: (u16(record) << 16) >> 16, shown: !!u8(row + CONTROL.visible), row, receive: c });
+        } else queue.push(c);
+      }
+    }
+    return rows;
+  }
+  const parcels = () => ({ open: !!u8(obj('postbox') + CONTROL.visible), parcels: parcelRows().map(({ id, shown }) => ({ id, shown })) });
+  function parcelButton({ id, remove }) {
+    const rows = parcelRows(), pick = need(rows.find((r) => r.shown && r.id === id),
+      `no received parcel ${id} is listed; the Postbox shows ${rows.filter((r) => r.shown).map((r) => r.id).join(', ') || 'none'}`);
+    if (remove) {
+      const handler = need(resolve().parcelDelete, 'parcel delete code not found in this build');
+      call(handler, pick.row, need(findButton(pick.row, handler), 'the row has no delete button'));
+      return { id, deleting: true, dialogs: dialogs() };
+    }
+    call(resolve().parcelReceive, pick.row, pick.receive);
+    return { id, received: true, dialogs: dialogs() };
+  }
+  function findButton(window, handler) {
+    const list = ptr(window + CONTROL.children);
+    for (let i = 0, n = listCount(list); i < n; i++) { const c = listItem(list, i); if (c && u32(c + CONTROL.onClick) === handler) return c; }
+    return 0;
+  }
+
   // ---- requests ----
   function serve(req) {
     switch (req.op) {
@@ -701,6 +746,8 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       case 'quest_button': return questButton(req);
       case 'bazaar_window': return { open: bazaarOpen() };
       case 'bazaar_search': return bazaarSearch(req);
+      case 'parcels': return parcels();
+      case 'parcel_button': return parcelButton(req);
       case 'api': return Object.fromEntries(Object.entries(resolve()).map(([k, v]) => [k, v >>> 0]));
       case 'read': {
         const n = Math.min(req.length >>> 0, 1 << 20);
