@@ -75,6 +75,22 @@ internal static class LauncherUpdateChecks
             LauncherUpdate.CleanupOld(target);
             Check(!Directory.EnumerateFiles(Path.GetDirectoryName(target)!, Path.GetFileName(target) + ".*old").Any() && !File.Exists(target + ".new"), "Leftover executables were not cleaned up.");
 
+            // A bootstrap never swaps the executable another one still runs, and two can run it side by side.
+            var locks = Path.Combine(root, "locks");
+            using (var running = LauncherUpdate.LockExecutable(locks, target, exclusive: false))
+            using (var second = LauncherUpdate.LockExecutable(locks, target, exclusive: false))
+            {
+                Check(running is not null && second is not null, "Two bootstraps could not run the same executable.");
+                Check(LauncherUpdate.LockExecutable(locks, target, exclusive: true) is null, "An executable another bootstrap runs could be replaced.");
+                using var other = LauncherUpdate.LockExecutable(locks, target + "-elsewhere", exclusive: true);
+                Check(other is not null, "A bootstrap running elsewhere blocked this one's update.");
+            }
+            using (var swapping = LauncherUpdate.LockExecutable(locks, target, exclusive: true))
+            {
+                Check(swapping is not null, "An executable no bootstrap runs could not be replaced.");
+                Check(LauncherUpdate.LockExecutable(locks, target, exclusive: false) is null, "A bootstrap started running an executable while it was being replaced.");
+            }
+
             // End to end through the launcher service, against a fake release server.
             var server = new FakeReleases(release, payload);
             var log = new List<string>();
@@ -95,7 +111,7 @@ internal static class LauncherUpdateChecks
                     "A failed update check must only be logged.");
         }
         finally { Directory.Delete(root, recursive: true); }
-        Console.WriteLine("PASS: launcher self-update versions, manifest, checksum rejection, staging and swap.");
+        Console.WriteLine("PASS: launcher self-update versions, manifest, checksum rejection, staging, and a swap that waits until no other bootstrap runs the executable.");
     }
 
     private static async Task<string> Rewrite(string updates, byte[] payload)

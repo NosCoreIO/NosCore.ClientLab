@@ -138,6 +138,7 @@ public partial class MainViewModel : ObservableObject
     public bool ShowCredentials => !SignedIn;
     public string WelcomeMessage => SignedIn ? "You're all set. Your next adventure is just a click away." : UseGameforge ? "Sign in with Gameforge and pick up where you left off." : "Your NosCore adventure, all in one place. Ready when you are.";
     public bool CanCheck => CanAct && !Running;
+    public bool CanSignOut => CanCheck && !SignInBusy;
     public bool CanSaveSettings => Initialized;
     public bool CanSelectMode => Initialized && !Running && !SignInBusy;
     public bool CanPlayCurrent => CanAct && HasBuild;
@@ -160,7 +161,7 @@ public partial class MainViewModel : ObservableObject
 
     private void NotifyActions()
     {
-        foreach (var name in new[] { nameof(CanAct), nameof(CanPrimary), nameof(CanCheck), nameof(CanSaveSettings), nameof(CanSelectMode), nameof(CanPlayCurrent), nameof(ActionLabel), nameof(StatusLabel), nameof(IsIndeterminate), nameof(ShowCredentials), nameof(WelcomeMessage), nameof(CanSwitchLogin), nameof(ShowLoginSwitcher), nameof(ShowGameAccountPicker) })
+        foreach (var name in new[] { nameof(CanAct), nameof(CanPrimary), nameof(CanCheck), nameof(CanSignOut), nameof(CanSaveSettings), nameof(CanSelectMode), nameof(CanPlayCurrent), nameof(ActionLabel), nameof(StatusLabel), nameof(IsIndeterminate), nameof(ShowCredentials), nameof(WelcomeMessage), nameof(CanSwitchLogin), nameof(ShowLoginSwitcher), nameof(ShowGameAccountPicker) })
             OnPropertyChanged(name);
     }
 
@@ -344,23 +345,23 @@ public partial class MainViewModel : ObservableObject
         {
             if (string.IsNullOrWhiteSpace(SignInEmail) || string.IsNullOrEmpty(SignInPassword))
                 throw new InvalidOperationException("Enter your account and password to continue.");
-            // A login typed again keeps its own saved entries rather than overwriting another login's.
-            if (UseGameforge && Logins.FirstOrDefault(login => SameEmail(login.Email, SignInEmail)) is { } known && known.Key != currentLoginKey)
-                UseLoginStores(known.Key);
-            await SaveFormCredentialsAsync();
             if (!UseGameforge)
             {
                 SignInBusy = true;
                 try
                 {
                     await PrivateServerAuthentication.SignInAsync(PrivateAuthUrl, SignInEmail, SignInPassword);
+                    await SaveCredentialsAsync(SignInEmail.Trim(), SignInPassword);
                     privatePassword = SignInPassword; SignInPassword = ""; SignedInAs = SignInEmail;
                 }
                 finally { SignInBusy = false; }
                 return;
             }
-            await CreateSignInAsync();
-            await SignInSubmitAsync();
+            await SignInStepAsync(async generation =>
+            {
+                CreateSignIn();
+                await SubmitAsync(generation);
+            });
             return;
         }
         if (!HasBuild || UpdateAvailable)
@@ -385,26 +386,44 @@ public partial class MainViewModel : ObservableObject
         if (!Running && signIn is not null && selectedAccountId is { } accountId)
         {
             // Request the one-use code after compilation, immediately before launching.
-            SignInBusy = true;
-            try
-            {
-                var expired = false;
-                try { await signIn.ChooseAccountAsync(accountId); }
-                catch (GameforgeAuthentication.SessionExpiredException) { expired = true; }
-                if (expired)
-                {
-                    await ForgetSessionAsync();
-                    if (!await RenewSignInAsync(accountId)) throw new GameforgeAuthentication.SessionExpiredException();
-                    await signIn!.ChooseAccountAsync(accountId);
-                }
-                Coordinator!.UseLaunchCode(signIn!.LaunchCode!, signIn.InstallationId);
-            }
-            finally { SignInBusy = false; }
+            var ready = false;
+            await SignInStepAsync(async generation => ready = await RequestLaunchCodeAsync(accountId, generation));
+            if (!ready) return;
         }
         var url = await Coordinator!.LaunchAsync();
         var uri = new Uri(url);
         if (uri.Host != "127.0.0.1" || uri.Scheme != "http") throw new InvalidOperationException("Unexpected game server address.");
         GameRequested?.Invoke(url);
+    }
+
+    /// <summary>False when the player has to step in first (the launch then continues once they have), or another sign-in
+    /// replaced this one.</summary>
+    private async Task<bool> RequestLaunchCodeAsync(string accountId, int generation)
+    {
+        var current = signIn;
+        if (current is null) return false;
+        try { await current.ChooseAccountAsync(accountId); }
+        catch (GameforgeAuthentication.SessionExpiredException)
+        {
+            if (Superseded(generation)) return false;
+            // The kept token first: Gameforge may still accept it. Only then the saved password, which can bring a check.
+            if (!await ResumeSessionAsync(generation) && !await RenewSignInAsync(accountId, generation))
+            {
+                if (launchAfterSignIn is not null || Superseded(generation)) return false;
+                throw new GameforgeAuthentication.SessionExpiredException();
+            }
+            if (Superseded(generation) || signIn is null) return false;
+            if (SignInAccounts.All(account => account.Id != accountId))
+            {
+                SignInVisible = true;
+                return false;
+            }
+            current = signIn;
+            await current.ChooseAccountAsync(accountId);
+        }
+        if (Superseded(generation) || current != signIn) return false;
+        Coordinator!.UseLaunchCode(current.LaunchCode!, current.InstallationId);
+        return true;
     }
 
     [RelayCommand]
@@ -474,7 +493,7 @@ public partial class MainViewModel : ObservableObject
     partial void OnSignedInAsChanged(string value) { OnPropertyChanged(nameof(SignedIn)); OnPropertyChanged(nameof(CanSignIn)); NotifyActions(); }
     partial void OnSignInBusyChanged(bool value) => NotifyActions();
     partial void OnSignInVisibleChanged(bool value) => NotifyActions();
-    partial void OnRememberCredentialsChanged(bool value) { if (!value) _ = SaveFormCredentialsAsync(); }
+    partial void OnRememberCredentialsChanged(bool value) { if (!value) _ = SaveCredentialsAsync(SignInEmail.Trim(), SignInPassword); }
     partial void OnSignInErrorChanged(string value) => OnPropertyChanged(nameof(HasSignInError));
     partial void OnUseGameforgeChanged(bool value) { OnPropertyChanged(nameof(CanSignIn)); OnPropertyChanged(nameof(AccountLabel)); NotifyActions(); }
 
@@ -483,42 +502,132 @@ public partial class MainViewModel : ObservableObject
     {
         if (!CanSelectMode || mode == (UseGameforge ? "gameforge" : "noscore")) return;
         await Coordinator!.CancelAndWaitAsync();
-        Coordinator!.SaveSettings(new JsonObject { ["provider"] = mode });
-        signIn?.Dispose(); signIn = null; selectedAccountId = null; privatePassword = null;
-        Coordinator.ClearLaunchCode(); SignedInAs = ""; SignInVisible = false; SignInError = "";
-        UseGameforge = mode == "gameforge";
-        SignInEmail = ""; SignInPassword = "";
-        await LoadSavedSignInAsync();
-        Coordinator.Start("startup");
+        await SignInStepAsync(async _ =>
+        {
+            Coordinator!.SaveSettings(new JsonObject { ["provider"] = mode });
+            ResetSignIn(); privatePassword = null;
+            UseGameforge = mode == "gameforge";
+            SignInEmail = ""; SignInPassword = "";
+            await LoadSavedSignInAsync();
+            Coordinator.Start("startup");
+        }, supersede: true);
         _ = SignInOnOpenAsync();
     });
 
-    private async Task SaveFormCredentialsAsync()
+    // --- One sign-in step at a time ---
+    private int signInSteps;
+    private int loginGeneration;
+    private Exception? identityFailure;
+    private DeferredGameforgeIdentity? deferredIdentity;
+    private (string Email, string Password)? submittedCredentials;
+    private bool savedPasswordRefused;
+    private string? rememberedAccountId;
+    private string? launchAfterSignIn;
+    private bool continueLaunch;
+
+    /// <summary>Runs a sign-in step while the login switcher, Sign out and the mode choice wait, unless one already runs.
+    /// A step that changes the login (<paramref name="supersede"/>) runs regardless, and steps still running for the
+    /// previous login stop at their next await instead of applying what they get to the new one.</summary>
+    private async Task SignInStepAsync(Func<int, Task> step, bool supersede = false)
     {
-        if (credentialStore is null) return;
+        if (supersede) loginGeneration++;
+        else if (signInSteps > 0) return;
+        var generation = loginGeneration;
+        signInSteps++; SignInBusy = true;
+        identityFailure = null;
+        try { await step(generation); }
+        finally { if (--signInSteps == 0) SignInBusy = false; }
+        if (continueLaunch && !Superseded(generation)) { continueLaunch = false; await ExecuteAsync(PlayAsync); }
+    }
+
+    private bool Superseded(int generation) => generation != loginGeneration;
+
+    private void ResetSignIn()
+    {
+        signIn?.Dispose(); signIn = null; deferredIdentity = null; selectedAccountId = null;
+        submittedCredentials = null; launchAfterSignIn = null; continueLaunch = false;
+        Coordinator?.ClearLaunchCode(); SignedInAs = ""; SignInVisible = false; SignInError = ""; SignInOtp = "";
+    }
+
+    /// <summary>A new sign-in whose identity browser starts only once Gameforge needs a fingerprint.</summary>
+    private GameforgeSignIn CreateSignIn(string? userAgent = null)
+    {
+        signIn?.Dispose(); signIn = null; deferredIdentity = null;
+        if (IdentityRequested is null) return signIn = Coordinator!.CreateSignIn();
+        var identity = new DeferredGameforgeIdentity(Coordinator!.GameforgeInstallationId, userAgent, StartIdentityAsync);
+        signIn = Coordinator.CreateSignIn(identity);
+        deferredIdentity = identity;
+        return signIn;
+    }
+
+    // An identity browser that failed to start is not started again within the same step.
+    private async Task<IGameforgeIdentity> StartIdentityAsync()
+    {
+        if (identityFailure is { } failed) throw new InvalidOperationException(failed.Message, failed);
+        try { return await Dispatcher.UIThread.InvokeAsync(IdentityRequested!); }
+        catch (Exception error) { identityFailure = error; throw; }
+    }
+
+    private async Task SaveCredentialsAsync(string email, string password)
+    {
+        if (credentialStore is not { } store) return;
         try
         {
-            if (RememberCredentials) await Task.Run(() => credentialStore.SaveAsync(SignInEmail.Trim(), SignInPassword));
-            else await Task.Run(() => credentialStore.DeleteAsync());
+            if (RememberCredentials) await Task.Run(() => store.SaveAsync(email, password));
+            else await Task.Run(() => store.DeleteAsync());
+            savedPasswordRefused = false;
         }
         catch (Exception) { Notice = "Your account could not be saved to the system credential store."; }
         if (!RememberCredentials) { await ForgetSessionAsync(); await ForgetLoginAsync(currentLoginKey); }
     }
 
-    /// <summary>Signs in with the Gameforge session kept from the last start, as the official client keeps its sign-in
-    /// until Gameforge stops accepting it.</summary>
-    private async Task<bool> ResumeSessionAsync()
+    /// <summary>Keeps the saved password, but stops using it on its own once Gameforge has refused it.</summary>
+    private async Task MarkPasswordRefusedAsync(string email, string password)
     {
-        if (sessionStore is null) return false;
-        SavedSession? saved;
-        try { saved = await Task.Run(() => sessionStore.ReadAsync<SavedSession>()); }
-        catch (Exception) { return false; }
-        if (saved is null) return false;
+        if (credentialStore is not { } store) return;
         try
         {
-            await CreateSignInAsync();
-            SignInBusy = true;
-            await signIn!.ResumeAsync(saved.Token);
+            if (await Task.Run(() => store.ReadAsync()) is not { Refused: false } saved || !SameEmail(saved.Email, email) || saved.Password != password) return;
+            await Task.Run(() => store.SaveAsync(saved.Email, saved with { Refused = true }));
+            if (credentialStore == store) savedPasswordRefused = true;
+        }
+        catch (Exception) { }
+    }
+
+    private async Task ReadSavedCredentialsAsync(int generation, string failure)
+    {
+        var store = credentialStore;
+        if (store is null) return;
+        try
+        {
+            var credentials = await Task.Run(() => store.ReadAsync());
+            if (Superseded(generation) || credentialStore != store || credentials is null) return;
+            SignInEmail = credentials.Email; SignInPassword = credentials.Password;
+            savedPasswordRefused = credentials.Refused;
+            if (credentials.Refused) SignInError = "Gameforge refused the saved password. Check it, then sign in.";
+        }
+        catch (Exception) { if (!Superseded(generation)) Notice = failure; }
+    }
+
+    /// <summary>Signs in with the Gameforge session kept from the last start, as the official client keeps its sign-in
+    /// until Gameforge stops accepting it.</summary>
+    private async Task<bool> ResumeSessionAsync(int generation)
+    {
+        if (sessionStore is not { } store) return false;
+        SavedSession? saved;
+        try { saved = await Task.Run(() => store.ReadAsync<SavedSession>()); }
+        catch (Exception) { return false; }
+        if (saved is null || Superseded(generation) || sessionStore != store) return false;
+        rememberedAccountId = saved.AccountId;
+        if (saved.Token.Length == 0) return false;
+        GameforgeSignIn? current = null;
+        try
+        {
+            current = CreateSignIn(saved.UserAgent);
+            // A session kept before its user agent was saved needs the identity browser to know it.
+            if (saved.UserAgent is null && deferredIdentity is { } identity) await identity.StartAsync();
+            await current.ResumeAsync(saved.Token);
+            if (Superseded(generation) || current != signIn) return false;
             RefreshSignIn();
             var account = SignInAccounts.FirstOrDefault(item => item.Id == saved.AccountId) ?? (SignInAccounts.Count == 1 ? SignInAccounts[0] : null);
             if (account is not null) SelectAccount(account.Id);
@@ -527,34 +636,41 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception error)
         {
-            signIn?.Dispose(); signIn = null;
+            if (Superseded(generation)) return false;
+            if (current is not null && current == signIn) { signIn.Dispose(); signIn = null; deferredIdentity = null; }
             RefreshSignIn();
-            if (error is GameforgeAuthentication.SessionExpiredException) await ForgetSessionAsync();
+            if (error is GameforgeAuthentication.SessionExpiredException) await ForgetSessionAsync(keepAccount: saved.AccountId);
             else Notice = "Your Gameforge sign-in could not be restored: " + error.Message;
             return false;
         }
-        finally { SignInBusy = false; }
     }
 
     private async Task KeepSessionAsync()
     {
-        if (sessionStore is not { } store) return;
+        if (sessionStore is not { } store || signIn?.SessionToken is not { } token || selectedAccountId is not { } account) return;
+        var userAgent = deferredIdentity?.KnownUserAgent;
         await sessionWrites.WaitAsync();
         try
         {
-            // Checked after the wait so a sign-out or Remember me change queued first is not undone.
-            if (!RememberCredentials || signIn?.SessionToken is not { } token || selectedAccountId is not { } account) return;
-            await Task.Run(() => store.SaveAsync("session", new SavedSession(token, account)));
+            // Checked after the wait so a sign-out, login switch or Remember me change queued first is not undone.
+            if (!RememberCredentials || sessionStore != store || signIn?.SessionToken != token || selectedAccountId != account) return;
+            await Task.Run(() => store.SaveAsync("session", new SavedSession(token, account, userAgent)));
         }
         catch (Exception) { Notice = "Your Gameforge sign-in could not be kept for the next start."; }
         finally { sessionWrites.Release(); }
     }
 
-    private async Task ForgetSessionAsync()
+    /// <summary>Drops the kept token. <paramref name="keepAccount"/> still remembers which game account it launched, so
+    /// the next sign-in picks it again.</summary>
+    private async Task ForgetSessionAsync(string? keepAccount = null)
     {
         if (sessionStore is not { } store) return;
         await sessionWrites.WaitAsync();
-        try { await Task.Run(() => store.DeleteAsync()); }
+        try
+        {
+            if (keepAccount is not null && RememberCredentials) await Task.Run(() => store.SaveAsync("session", new SavedSession("", keepAccount)));
+            else await Task.Run(() => store.DeleteAsync());
+        }
         catch (Exception) { Notice = "Your Gameforge sign-in could not be removed from the system credential store."; }
         finally { sessionWrites.Release(); }
     }
@@ -582,6 +698,24 @@ public partial class MainViewModel : ObservableObject
         currentLoginKey = key;
         credentialStore = new CredentialStore(Program.DataDirectory, key.Length == 0 ? "credentials" : "credentials/" + key);
         sessionStore = new CredentialStore(Program.DataDirectory, key.Length == 0 ? "session" : "session/" + key);
+        savedPasswordRefused = false; rememberedAccountId = null;
+    }
+
+    private static string NewLoginKey() => Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8));
+
+    /// <summary>A login typed again keeps its own saved entries; an email not remembered yet gets entries of its own
+    /// instead of replacing the remembered login the form showed.</summary>
+    private void UseLoginFor(string email)
+    {
+        if (Logins.FirstOrDefault(login => SameEmail(login.Email, email)) is { } known)
+        {
+            if (known.Key != currentLoginKey) UseLoginStores(known.Key);
+        }
+        else if (Logins.Any(login => login.Key == currentLoginKey))
+        {
+            UseLoginStores(NewLoginKey());
+            ShowLoginChoice(AddLogin);
+        }
     }
 
     /// <summary>Points the credential stores at the login the launcher opens with: for Gameforge, the last one used.</summary>
@@ -602,11 +736,7 @@ public partial class MainViewModel : ObservableObject
             sessionStore = null;
             OnPropertyChanged(nameof(ShowLoginSwitcher));
         }
-        try
-        {
-            if (await Task.Run(() => credentialStore!.ReadAsync()) is { } credentials) { SignInEmail = credentials.Email; SignInPassword = credentials.Password; }
-        }
-        catch (Exception) { Notice = "Your saved account could not be loaded. You can still sign in."; }
+        await ReadSavedCredentialsAsync(loginGeneration, "Your saved account could not be loaded. You can still sign in.");
     }
 
     private async Task<SavedLogins> ReadLoginsAsync()
@@ -642,17 +772,17 @@ public partial class MainViewModel : ObservableObject
 
     /// <summary>Signs in on its own when the launcher opens or a login is picked: with the kept Gameforge session, or
     /// else with the saved password. A CAPTCHA or authenticator code still asks the user.</summary>
-    private async Task SignInOnOpenAsync()
+    private Task SignInOnOpenAsync() => SignInStepAsync(AutoSignInAsync);
+
+    private async Task AutoSignInAsync(int generation)
     {
         if (!UseGameforge) return;
-        if (await ResumeSessionAsync()) return;
-        if (SignedIn || string.IsNullOrWhiteSpace(SignInEmail) || string.IsNullOrEmpty(SignInPassword)) return;
-        try
-        {
-            await CreateSignInAsync();
-            await SignInSubmitAsync();
-        }
-        catch (Exception error) { Notice = error.Message; }
+        if (await ResumeSessionAsync(generation) || Superseded(generation)) return;
+        // A password Gameforge refused is not tried again until the player signs in with it.
+        if (SignedIn || savedPasswordRefused || string.IsNullOrWhiteSpace(SignInEmail) || string.IsNullOrEmpty(SignInPassword)) return;
+        try { CreateSignIn(); }
+        catch (Exception error) { Notice = error.Message; return; }
+        await SubmitAsync(generation);
     }
 
     partial void OnCurrentLoginChanged(LoginChoice? value)
@@ -661,27 +791,23 @@ public partial class MainViewModel : ObservableObject
         _ = ExecuteAsync(() => SwitchLoginAsync(value));
     }
 
-    private async Task SwitchLoginAsync(LoginChoice choice)
+    private Task SwitchLoginAsync(LoginChoice choice) => SignInStepAsync(async generation =>
     {
-        signIn?.Dispose(); signIn = null; selectedAccountId = null;
-        Coordinator?.ClearLaunchCode(); SignedInAs = ""; SignInVisible = false; SignInError = ""; SignInOtp = "";
+        ResetSignIn();
         if (choice == AddLogin) { StartNewLogin(); return; }
         UseLoginStores(choice.Key);
         SignInEmail = choice.Email; SignInPassword = "";
-        try
-        {
-            if (await Task.Run(() => credentialStore!.ReadAsync()) is { } credentials) { SignInEmail = credentials.Email; SignInPassword = credentials.Password; }
-        }
-        catch (Exception) { Notice = "This login's saved password could not be read. You can still sign in."; }
+        await ReadSavedCredentialsAsync(generation, "This login's saved password could not be read. You can still sign in.");
+        if (Superseded(generation)) return;
         RefreshSignIn();
         await SaveLoginsAsync(logins => logins, choice.Email);
-        await SignInOnOpenAsync();
-    }
+        if (!Superseded(generation)) await AutoSignInAsync(generation);
+    }, supersede: true);
 
     /// <summary>Clears the form for a login not remembered yet; its vault entries get a key of their own.</summary>
     private void StartNewLogin()
     {
-        UseLoginStores(Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8)));
+        UseLoginStores(NewLoginKey());
         SignInEmail = ""; SignInPassword = ""; SignInOtp = "";
         RefreshSignIn();
         ShowLoginChoice(AddLogin);
@@ -726,104 +852,143 @@ public partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private async Task SignOutAsync()
+    private Task SignOutAsync() => SignInStepAsync(async _ =>
     {
-        signIn?.Dispose(); signIn = null; selectedAccountId = null;
-        privatePassword = null;
-        Coordinator?.ClearLaunchCode(); SignedInAs = ""; SignInError = "";
-        SignInEmail = ""; SignInPassword = ""; SignInOtp = "";
+        ResetSignIn(); privatePassword = null;
+        SignInEmail = ""; SignInPassword = "";
         try { if (credentialStore is not null) await Task.Run(() => credentialStore.DeleteAsync()); }
         catch (Exception) { Notice = "Your saved account could not be removed from the system credential store."; }
         await ForgetSessionAsync();
         await ForgetLoginAsync(currentLoginKey);
         RefreshSignIn();
         if (UseGameforge) StartNewLogin();
-    }
+    }, supersede: true);
 
     [RelayCommand]
-    private async Task OpenSignInAsync()
+    private Task OpenSignInAsync() => SignInStepAsync(_ =>
     {
         SignInError = "";
         try
         {
-            await CreateSignInAsync();
+            CreateSignIn();
             SignInEmail = ""; SignInPassword = ""; SignInOtp = ""; SignInCaptchaAnswer = ""; SignInAccounts.Clear();
             SignInVisible = true;
             RefreshSignIn();
         }
         catch (Exception error) { Notice = error.Message; }
-    }
+        return Task.CompletedTask;
+    });
 
-    /// <summary>Signs in again with the saved account after Gameforge's session lapsed. False when the user has to step in,
-    /// in which case the sign-in form shows what is needed.</summary>
-    private async Task<bool> RenewSignInAsync(string accountId)
+    /// <summary>Signs in again with the saved account after Gameforge stopped accepting the kept token. False when the
+    /// player has to step in: the sign-in form shows what is needed, and after a check the launch continues by itself.</summary>
+    private async Task<bool> RenewSignInAsync(string accountId, int generation)
     {
-        var saved = credentialStore is null ? null : await Task.Run(() => credentialStore.ReadAsync());
+        var store = credentialStore;
+        SavedCredentials? saved = null;
+        try { if (store is not null) saved = await Task.Run(() => store.ReadAsync()); }
+        catch (Exception) { }
+        if (Superseded(generation)) return false;
         SignedInAs = ""; selectedAccountId = null;
-        if (saved is null)
+        if (saved is null || saved.Refused)
         {
-            signIn?.Dispose(); signIn = null;
+            signIn?.Dispose(); signIn = null; deferredIdentity = null;
             RefreshSignIn();
             return false;
         }
-        SignInEmail = saved.Email;
-        signIn?.Dispose(); signIn = null;
-        var identity = IdentityRequested is null ? null : await IdentityRequested();
-        signIn = Coordinator!.CreateSignIn(identity);
-        await signIn.SignInAsync(saved.Email, saved.Password);
-        RefreshSignIn();
-        if (signIn.Stage == SignInStage.ChooseAccount && SignInAccounts.FirstOrDefault(account => account.Id == accountId) is { } account)
+        SignInEmail = saved.Email; SignInPassword = saved.Password;
+        var current = CreateSignIn();
+        submittedCredentials = (saved.Email, saved.Password);
+        try { await current.SignInAsync(saved.Email, saved.Password); }
+        catch (Exception error)
         {
-            selectedAccountId = account.Id; SignedInAs = account.Name;
-            await KeepSessionAsync();
-            return true;
+            submittedCredentials = null;
+            if (error is GameforgeSignIn.CredentialsRefusedException) await MarkPasswordRefusedAsync(saved.Email, saved.Password);
+            throw;
         }
-        SignInError = signIn.ChallengeMessage ?? "";
+        if (Superseded(generation) || current != signIn) return false;
+        RefreshSignIn();
+        if (current.Stage == SignInStage.ChooseAccount)
+        {
+            submittedCredentials = null;
+            SignInPassword = "";
+            if (SignInAccounts.Any(account => account.Id == accountId)) { SelectAccount(accountId); return true; }
+            SignInVisible = true;
+            return false;
+        }
+        launchAfterSignIn = accountId;
+        SignInError = current.ChallengeMessage ?? "";
         SignInVisible = true;
         return false;
     }
 
-    private async Task CreateSignInAsync()
+    [RelayCommand]
+    private void CancelSignIn()
     {
-        SignInBusy = true;
-        try
-        {
-            signIn?.Dispose(); signIn = null;
-            var identity = IdentityRequested is null ? null : await IdentityRequested();
-            signIn = Coordinator!.CreateSignIn(identity);
-        }
-        finally { SignInBusy = false; }
+        signIn?.Dispose(); signIn = null; deferredIdentity = null;
+        submittedCredentials = null; launchAfterSignIn = null;
+        SignInVisible = false; SignInError = "";
     }
 
     [RelayCommand]
-    private void CancelSignIn() { signIn?.Dispose(); signIn = null; SignInVisible = false; SignInError = ""; }
+    private Task SignInSubmitAsync() => signIn is null ? Task.CompletedTask : SignInStepAsync(SubmitAsync);
 
-    [RelayCommand]
-    private async Task SignInSubmitAsync()
+    private async Task SubmitAsync(int generation)
     {
-        if (signIn is null || SignInBusy) return;
-        SignInBusy = true; SignInError = "";
+        var current = signIn;
+        if (current is null) return;
+        var stage = current.Stage;
+        SignInError = "";
         try
         {
-            switch (signIn.Stage)
+            switch (stage)
             {
                 case SignInStage.NeedCredentials:
-                    await signIn.SignInAsync(SignInEmail, SignInPassword);
+                    UseLoginFor(SignInEmail);
+                    submittedCredentials = (SignInEmail.Trim(), SignInPassword);
+                    await current.SignInAsync(SignInEmail, SignInPassword);
                     break;
-                case SignInStage.NeedOtp: await signIn.SubmitOtpAsync(SignInOtp); break;
+                case SignInStage.NeedOtp: await current.SubmitOtpAsync(SignInOtp); break;
                 case SignInStage.NeedCaptcha:
                     if (!int.TryParse(SignInCaptchaAnswer, out var answer)) throw new InvalidOperationException("Enter the number of the matching image.");
-                    await signIn.SubmitCaptchaAsync(answer); break;
+                    await current.SubmitCaptchaAsync(answer); break;
             }
-            SignInPassword = "";
+            if (Superseded(generation) || current != signIn) return;
             RefreshSignIn();
-            SignInError = signIn.ChallengeMessage ?? "";
-            if (signIn.Stage == SignInStage.ChooseAccount && SignInAccounts.Count == 1)
-                SelectAccount(SignInAccounts[0].Id);
-            else SignInVisible = signIn.Stage != SignInStage.NeedCredentials;
+            SignInError = current.ChallengeMessage ?? "";
+            if (current.Stage == SignInStage.ChooseAccount) await SignedInAsync();
+            else SignInVisible = current.Stage != SignInStage.NeedCredentials;
         }
-        catch (Exception error) { SignInError = error.Message; }
-        finally { SignInBusy = false; }
+        catch (Exception error)
+        {
+            if (Superseded(generation)) return;
+            SignInError = error.Message;
+            if (error is GameforgeSignIn.CredentialsRefusedException && stage == SignInStage.NeedCredentials && submittedCredentials is { } refused)
+            {
+                submittedCredentials = null;
+                await MarkPasswordRefusedAsync(refused.Email, refused.Password);
+            }
+        }
+    }
+
+    /// <summary>Gameforge accepted the sign-in: only now is the password saved, and the game account picked before (or
+    /// the one a launch was waiting for) is chosen again.</summary>
+    private async Task SignedInAsync()
+    {
+        var launch = launchAfterSignIn;
+        launchAfterSignIn = null;
+        var preferred = launch ?? rememberedAccountId;
+        var account = SignInAccounts.FirstOrDefault(item => item.Id == preferred) ?? (SignInAccounts.Count == 1 ? SignInAccounts[0] : null);
+        if (submittedCredentials is { } accepted)
+        {
+            submittedCredentials = null;
+            await SaveCredentialsAsync(accepted.Email, accepted.Password);
+            // Choosing a game account remembers the login; until then it is remembered here.
+            if (account is null && UseGameforge && RememberCredentials) await RememberLoginAsync(accepted.Email);
+        }
+        SignInPassword = ""; SignInOtp = "";
+        if (account is null) { SignInVisible = true; return; }
+        SelectAccount(account.Id);
+        continueLaunch = launch is not null && account.Id == launch;
     }
 
     [RelayCommand]
@@ -835,7 +1000,7 @@ public partial class MainViewModel : ObservableObject
 
     private void SelectAccount(string id)
     {
-        selectedAccountId = id;
+        selectedAccountId = id; rememberedAccountId = id;
         SignedInAs = SignInAccounts.First(account => account.Id == id).Name;
         SignInVisible = false; SignInError = "";
         RefreshSignIn();
