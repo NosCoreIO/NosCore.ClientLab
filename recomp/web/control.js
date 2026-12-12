@@ -777,7 +777,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     if (box && u8(box + CONTROL.visible) && u32(box + AMOUNT_BOX.okSelf) === w) {
       call(setText, need(ptr(box + AMOUNT_BOX.edit), 'the sale amount box has no amount field'), wideText(String(amount)));
       call(u32(box + AMOUNT_BOX.ok), w, box);
-    }
+    } else if (amount > 1) throw new Error(`${str(ptr(def + 0x38))} is not a stack: no amount box opened, so only 1 can be listed`);
     call(setText, need(ptr(w + u32(register + 0x8c)), 'the List tab has no price field'), wideText(String(price)));
     press(w, register, 5, 'List');
     return { item: { vnum: i32(def + 0x30), name: str(ptr(def + 0x38)), pocket, slot }, amount, price, dialogs: dialogs() };
@@ -926,7 +926,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       case 'shop_buy': return shopBuy(req);
       case 'shop_learn': return shopLearn(req);
       case 'parcel_button': return parcelButton(req);
-      case 'api': return Object.fromEntries(Object.entries(resolve()).map(([k, v]) => [k, v >>> 0]));
+      case 'api': return Object.fromEntries(Object.entries(resolve()).map(([k, v]) => [k, Array.isArray(v) ? v.map((a) => a >>> 0) : v >>> 0]));
       case 'read': {
         const n = Math.min(req.length >>> 0, 1 << 20);
         if (!inRange(req.address >>> 0, n)) throw new Error('address out of range');

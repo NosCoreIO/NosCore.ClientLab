@@ -798,7 +798,7 @@ const TOOLS = [
   { name: 'dialogs', description: 'Open yes/no boxes (questions, confirmations, revive, teleport offers): their text and what Yes and No would answer. Info boxes (a message with one Confirm button) are listed with info: true.',
     inputSchema: obj(), run: async () => {
       const boxes = await control({ op: 'dialogs' });
-      for (const info of await control({ op: 'info_boxes' })) boxes.push({ info: true, ...info, text: `${info.text} (info box: info_confirm presses Confirm)` });
+      for (const info of await control({ op: 'info_boxes' })) boxes.push({ info: true, ...info, hint: 'info box: info_confirm presses Confirm' });
       const talk = await control({ op: 'npc_dialog' });
       if (talk.open) boxes.push({ talk: true, text: `an NPC talk window is open on page ${talk.page} of ${talk.pages}: talk_page turns it, talk_choose presses a line, close_talk presses the last (End Dialogue)`, options: talk.options });
       const offer = await control({ op: 'offer' });
