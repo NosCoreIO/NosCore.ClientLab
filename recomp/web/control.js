@@ -49,10 +49,15 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     return { start: 0x401000, size: 0 };
   };
   const parse = (sig) => sig.split(' ').map((b) => (b === '??' ? -1 : parseInt(b, 16)));
-  function scan(sig) {
+  function scanAll(sig) {
+    const found = [];
+    for (let from = 0, a; (a = scan(sig, from)); from = a + 1) found.push(a);
+    return found;
+  }
+  function scan(sig, from = 0) {
     const p = parse(sig), { start, size } = code(), end = start + size - p.length;
     const bytes = HEAPU8;
-    for (let a = bytes.indexOf(p[0], start); a >= 0 && a <= end; a = bytes.indexOf(p[0], a + 1)) {
+    for (let a = bytes.indexOf(p[0], Math.max(start, from)); a >= 0 && a <= end; a = bytes.indexOf(p[0], a + 1)) {
       let k = 1;
       while (k < p.length && (p[k] < 0 || bytes[a + k] === p[k])) k++;
       if (k === p.length) return a;
@@ -139,6 +144,19 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     // The NosBazaar previous-page arrow: it checks the page (+5) and the two waiting flags (+14, +23), lowers the page and
     // calls the window's search with edx 0, which asks for the page the field holds.
     bazaarPage: '53 8B D8 83 BB ?? ?? 00 00 00 7E ?? 80 BB ?? ?? 00 00 00 75 ?? 80 BB ?? ?? 00 00 00 75 ?? FF 8B ?? ?? 00 00 33 D2 8B C3 E8',
+    // The NosBazaar List button handler: (window, button). It reads the item slot (`mov eax, [ebx + slot]` at +0x3d),
+    // refuses an empty or zero price read from the price field (`mov eax, [ebx + price]` at +0x8a), then sends c_reg.
+    bazaarRegister: '55 8B EC B9 0B 00 00 00 6A 00 6A 00 49 75 F9 51 53 56 8B D8 33 C0 55 68 ?? ?? ?? ?? 64 FF 30 64 89 20 ' +
+      '33 D2 8B C3 E8 ?? ?? ?? ?? 83 BB ?? ?? 00 00 02 75 07 BE 01 00 00 00 EB 02 33 F6 8B 83',
+    // The register slot's drop handler keeping the dragged inventory slot in the sale amount box it opens.
+    saleAmountBox: 'A1 ?? ?? ?? ?? 8B 00 89 B8 EC 00 00 00 8B 83 CC 00 00 00',
+    // A tab strip's tab handler: (window, tab) with the tab index in the tab's tag; the NosBazaar uses it for Buy, List
+    // and Administration, and so does another window, so every match is kept.
+    tabStrip: '53 56 57 8B F2 8B D8 8B C6 E8 ?? ?? ?? ?? 33 C0 8A 83 ?? ?? 00 00 8B FE 3B 47 60 75 10',
+    // The inventory's pocket tab handler: (inventory, tab) with the pocket in the tab's tag.
+    inventoryTab: '53 56 57 55 8B F2 8B D8 33 C0 8A 83 ?? ?? 00 00 8B FE 3B 47 60 75 13 8B 84 83',
+    // A message shown in an info box: the box comes from the info box pool behind this slot, its text goes to +23.
+    infoBoxes: 'A1 ?? ?? ?? ?? 8B 00 E8 ?? ?? ?? ?? 8B D8 C6 83 F0 00 00 00 00 8D 83 ?? ?? 00 00',
     // An edit field's text setter: (edit, WideString); it stores the text with `lea eax, [ebx + text]` at +30.
     setEditText: '53 56 8B F2 8B D8 33 C0 89 83 80 00 00 00 33 C0 89 83 8C 00 00 00 8D 43 74 E8',
     // The n_inv handler filling the NPC shop window behind this slot.
@@ -183,6 +201,9 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       questSelect: scan(SIG.questSelect), questButton: scan(SIG.questButton),
       bazaarWindow: global(SIG.bazaarWindow), bazaarSearch: scan(SIG.bazaarSearch), bazaarPage: scan(SIG.bazaarPage),
       setEditText: scan(SIG.setEditText),
+      bazaarRegister: scan(SIG.bazaarRegister), saleAmountBox: global(SIG.saleAmountBox), tabStrip: scanAll(SIG.tabStrip),
+      inventoryTab: scan(SIG.inventoryTab),
+      infoBoxes: global(SIG.infoBoxes), infoText: (() => { const site = scan(SIG.infoBoxes); return site ? u32(site + 23) : 0; })(),
       shopWindow: global(SIG.shopWindow), skillShopWindow: global(SIG.skillShopWindow), amountBox: global(SIG.amountBox),
       postbox: global(SIG.postbox), parcelReceive: scan(SIG.parcelReceive), parcelDelete: scan(SIG.parcelDelete),
     };
@@ -382,6 +403,30 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
         yes: wideString(ptr(box + DIALOG.yes)), no: wideString(ptr(box + DIALOG.no)) });
     }
     return out;
+  }
+
+  // Info boxes (a message and one Confirm button) come from a pool laid out like the yes/no one; Confirm is the box's
+  // own button.
+  function infoBoxes() {
+    const pool = obj('infoBoxes'), text = resolve().infoText, out = [];
+    if (!pool || !text) return out;
+    const boxes = ptr(pool + 0xc), n = u8(pool + 0x13) + 1;
+    for (let i = 0; i < n && i < 64; i++) {
+      const box = ptr(boxes + i * 4);
+      if (box && u8(box + DIALOG.visible)) out.push({ index: i, box, text: delphiString(ptr(box + text)) });
+    }
+    return out;
+  }
+  function confirmInfo({ index, text }) {
+    const shown = infoBoxes();
+    if (!shown.length) throw new Error('no info box is open');
+    const b = need(text ? shown.find((x) => x.text.toLowerCase().includes(text.toLowerCase()))
+      : index === undefined || index === null ? shown[0] : shown.find((x) => x.index === index),
+    `no open info box ${text ? `contains "${text}"` : `has index ${index}`}; open: ${shown.map((x) => `${x.index} "${x.text}"`).join(', ')}`);
+    const ok = need([...controls(b.box)].find((c) => u32(c + CONTROL.onClickSelf) === b.box && u32(c + CONTROL.onClick) && u8(c + CONTROL.visible)),
+      'the info box has no Confirm button');
+    call(u32(ok + CONTROL.onClick), b.box, ok);
+    return { confirmed: b.text, open: infoBoxes().map(({ index: i, text: t }) => ({ index: i, text: t })) };
   }
 
   // The target window a click on an entity opens; the client then shows the entity's bars at the top.
@@ -586,8 +631,8 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
 
   // A control's children are a TList at +0x20; a button keeps its tag at +0x60 and its OnClick (code, object) at +0xb8.
   const CONTROL = { visible: 0x18, children: 0x20, tag: 0x60, onClick: 0xb8, onClickSelf: 0xbc };
-  // The window's own button wired to handler with this tag, found the way a click reaches it.
-  function button(window, handler, tag) {
+  // The children of a window, breadth first, the way a click reaches them.
+  function* controls(window) {
     const seen = new Set([window]);
     for (let queue = [window], head = 0; head < queue.length && head < 4096; head++) {
       const list = ptr(queue[head] + CONTROL.children);
@@ -595,10 +640,15 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
         const c = listItem(list, i);
         if (!c || seen.has(c)) continue;
         seen.add(c);
-        if (u32(c + CONTROL.onClick) === handler && u32(c + CONTROL.onClickSelf) === window && i32(c + CONTROL.tag) === tag) return c;
+        yield c;
         queue.push(c);
       }
     }
+  }
+  // The window's own button wired to handler with this tag, found the way a click reaches it.
+  function button(window, handler, tag) {
+    for (const c of controls(window))
+      if (u32(c + CONTROL.onClick) === handler && u32(c + CONTROL.onClickSelf) === window && i32(c + CONTROL.tag) === tag) return c;
     return 0;
   }
   const press = (window, handler, tag, what) => {
@@ -693,6 +743,44 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       call(b.search, b.w, 0);
     }
     return { name: wideString(ptr(edit + u8(setText + 32))), page: i32(b.w + b.page), waiting: b.waiting.some((o) => !!u8(b.w + o)) };
+  }
+
+  const pressTab = (window, handler, tab) => {
+    const t = button(window, handler, tab);
+    if (t) call(handler, window, t);
+    return !!t;
+  };
+
+  // An item slot keeps the item at +0xb0 and its kind at +0xb4 (2 in the inventory); a drop onto a slot calls the
+  // method at +0x80 with the slot's owner (+0x84) and the dragged slot.
+  const ITEM_SLOT = { record: 0xb0, kind: 0xb4, onDrop: 0x80, onDropSelf: 0x84 };
+  const BAZAAR_TAB = { list: 1 };
+  // What a drag from the inventory onto the List tab's item slot, the amount in the box that opens for a stack, the
+  // price per unit typed into its field and the List button do. The client checks them all and sends c_reg.
+  function bazaarList({ pocket, slot, amount = 1, price }) {
+    if (!bazaarOpen()) throw new Error('the NosBazaar window is not open');
+    if (!Number.isInteger(amount) || amount < 1) throw new Error('amount is a whole number from 1');
+    if (!Number.isInteger(price) || price < 1) throw new Error('price is the gold per unit, a whole number from 1');
+    const api = resolve(), w = obj('bazaarWindow'), inv = need(obj('inventory'), 'not in the world');
+    const register = need(api.bazaarRegister, 'NosBazaar List code not found in this build');
+    const setText = need(api.setEditText, 'edit field code not found in this build');
+    need(api.tabStrip.some((h) => pressTab(w, h, BAZAAR_TAB.list)), 'the NosBazaar window has no List tab');
+    need(pressTab(inv, need(api.inventoryTab, 'inventory tab code not found in this build'), pocket), `the inventory has no pocket ${pocket}`);
+    const from = need([...controls(inv)].find((c) => u8(c + ITEM_SLOT.kind) === 2 && ptr(c + ITEM_SLOT.record)
+      && s8(ptr(c + ITEM_SLOT.record) + 0x1c) === pocket && s16(ptr(c + ITEM_SLOT.record) + 0x1e) === slot),
+      `no item shown in pocket ${pocket} slot ${slot} (scroll the inventory to it)`);
+    const item = ptr(from + ITEM_SLOT.record), def = ptr(item + 0x08);
+    const target = need(ptr(w + u32(register + 0x3f)), 'the List tab has no item slot');
+    if (u32(target + ITEM_SLOT.onDropSelf) !== w) throw new Error('the List tab item slot does not drop into the NosBazaar window');
+    call(u32(target + ITEM_SLOT.onDrop), w, from);
+    const box = obj('saleAmountBox');
+    if (box && u8(box + CONTROL.visible) && u32(box + AMOUNT_BOX.okSelf) === w) {
+      call(setText, need(ptr(box + AMOUNT_BOX.edit), 'the sale amount box has no amount field'), wideText(String(amount)));
+      call(u32(box + AMOUNT_BOX.ok), w, box);
+    }
+    call(setText, need(ptr(w + u32(register + 0x8c)), 'the List tab has no price field'), wideText(String(price)));
+    press(w, register, 5, 'List');
+    return { item: { vnum: i32(def + 0x30), name: str(ptr(def + 0x38)), pocket, slot }, amount, price, dialogs: dialogs() };
   }
 
   // The Postbox keeps its received parcels in the list at +0xf8, one row per parcel; a row's record (+0xe8) starts with
@@ -816,6 +904,8 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       case 'inventory': return inventory();
       case 'skills': return skills();
       case 'dialogs': return dialogs();
+      case 'info_boxes': return infoBoxes().map(({ index, text }) => ({ index, text }));
+      case 'info_confirm': return confirmInfo(req);
       case 'mates': return mates();
       case 'reward_window': return rewardWindow();
       case 'npc_dialog': return npcDialogOpen() ? { open: true, ...talkPages(obj('npcDialog')), options: talkOptions() } : { open: false, options: [] };
@@ -830,6 +920,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       case 'quest_button': return questButton(req);
       case 'bazaar_window': return { open: bazaarOpen() };
       case 'bazaar_search': return bazaarSearch(req);
+      case 'bazaar_list': return bazaarList(req);
       case 'parcels': return parcels();
       case 'shop': return shop();
       case 'shop_buy': return shopBuy(req);

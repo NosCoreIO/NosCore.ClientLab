@@ -795,9 +795,10 @@ const TOOLS = [
   { name: 'use_item', description: 'Use an inventory item the way a double click does (wear equipment; potion, scroll, wing, box, quest item), by vnum or by pocket and slot.',
     inputSchema: obj({ vnum: { type: 'integer' }, pocket: { type: 'integer' }, slot: { type: 'integer' } }),
     run: (a) => control({ op: 'use_item', vnum: a.vnum, pocket: a.pocket, slot: a.slot }).then(json) },
-  { name: 'dialogs', description: 'Open yes/no boxes (questions, confirmations, revive, teleport offers): their text and what Yes and No would answer.',
+  { name: 'dialogs', description: 'Open yes/no boxes (questions, confirmations, revive, teleport offers): their text and what Yes and No would answer. Info boxes (a message with one Confirm button) are listed with info: true.',
     inputSchema: obj(), run: async () => {
       const boxes = await control({ op: 'dialogs' });
+      for (const info of await control({ op: 'info_boxes' })) boxes.push({ info: true, ...info, text: `${info.text} (info box: info_confirm presses Confirm)` });
       const talk = await control({ op: 'npc_dialog' });
       if (talk.open) boxes.push({ talk: true, text: `an NPC talk window is open on page ${talk.page} of ${talk.pages}: talk_page turns it, talk_choose presses a line, close_talk presses the last (End Dialogue)`, options: talk.options });
       const offer = await control({ op: 'offer' });
@@ -807,6 +808,9 @@ const TOOLS = [
       if (reward.open && !reward.drawn) boxes.push({ reward: true, text: 'the reward window is open: draw_item presses Draw Item' });
       return json(boxes);
     } },
+  { name: 'info_confirm', description: 'Press Confirm on an open info box (a message such as "Your inventory is full!" or "Enter the price."), as its button does: the one whose text contains text, else the one at index, else the first.',
+    inputSchema: obj({ text: { type: 'string' }, index: { type: 'integer' } }),
+    run: (a) => pressed({ op: 'info_confirm', text: a.text, index: a.index }).then(json) },
   { name: 'close_talk', description: 'End the NPC talk by pressing its last line (End Dialogue), which sends what the server waits for, such as the n_run that starts a time-space room. A window with no line is just closed. interact and draw_item do this first.',
     inputSchema: obj(), run: () => pressed({ op: 'close_npc_dialog' }).then(json) },
   { name: 'answer_offer', description: 'Answer the offer window some talk lines open (Get Quest): accept sends the line\'s command, as its first button does; otherwise it goes back to the talk.',
@@ -852,6 +856,10 @@ const TOOLS = [
       const answer = await waitFor({ header: 'rc_blist', direction: 'recv', timeout: 5 }).catch(() => null);
       return json({ ...result, received: answer?.raw ?? null });
     } },
+  { name: 'bazaar_list', description: 'List an inventory item on the open NosBazaar window as a player does: open its List tab and the item\'s inventory pocket, drop the item on the List tab\'s slot, enter the amount in the box a stack opens, type the price per unit and press List. The client checks them and sends c_reg (listed under sent); dialogs holds any box it opened instead, such as a refusal.',
+    inputSchema: obj({ pocket: { type: 'integer', description: 'Inventory pocket: 0 equipment, 1 main, 2 etc' }, slot: { type: 'integer' },
+      amount: { type: 'integer', description: 'Units of a stack to list, default 1' }, price: { type: 'integer', description: 'Gold per unit' } }, ['pocket', 'slot', 'price']),
+    run: (a) => pressed({ op: 'bazaar_list', pocket: a.pocket, slot: a.slot, amount: a.amount ?? 1, price: a.price }).then(json) },
   { name: 'parcels', description: 'The received parcels the Postbox lists, by parcel id, and whether the Postbox is open.',
     inputSchema: obj(), run: () => control({ op: 'parcels' }).then(json) },
   { name: 'parcel_receive', description: 'Press Receive on a received parcel of the Postbox, as its button does (the client sends pcl 4 then pcl 2 with the parcel id). remove presses the row\'s delete button instead, which opens a Delete? box: answer_dialog yes sends pcl 5.',
