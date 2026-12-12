@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Win32;
 
-namespace NosCore.ClientLab.Launcher.Services;
+namespace NosCore.ClientLab.Accounts;
 
 public sealed class GameforgeAuthentication : IDisposable
 {
@@ -148,13 +148,13 @@ public sealed class GameforgeAuthentication : IDisposable
         {
             foreach (var (key, item) in dictionary)
                 if (item is JsonObject account && account["guls"]?["game"]?.GetValue<string>() == "nostale")
-                    accounts.Add(new JsonObject { ["id"] = account["id"]?.ToString() ?? key, ["name"] = account["displayName"]?.ToString() ?? account["name"]?.ToString() ?? key });
+                    accounts.Add((JsonNode)new JsonObject { ["id"] = account["id"]?.ToString() ?? key, ["name"] = account["displayName"]?.ToString() ?? account["name"]?.ToString() ?? key });
         }
         else if (linked is JsonArray array)
             foreach (var element in array)
             {
                 var id = element?["platformGameAccountId"]?.ToString() ?? element?["id"]?.ToString() ?? element?["accountId"]?.ToString();
-                if (id is not null) accounts.Add(new JsonObject { ["id"] = id, ["name"] = element?["displayName"]?.ToString() ?? id });
+                if (id is not null) accounts.Add((JsonNode)new JsonObject { ["id"] = id, ["name"] = element?["displayName"]?.ToString() ?? id });
             }
         if (accounts.Count == 0) throw new InvalidOperationException("No linked NosTale accounts were returned.");
         var idSession = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
@@ -195,7 +195,7 @@ public sealed class GameforgeAuthentication : IDisposable
         request.Headers.TryAddWithoutValidation("User-Agent", userAgent);
         request.Headers.TryAddWithoutValidation("Origin", "spark://www.gameforge.com");
         request.Headers.TryAddWithoutValidation("Accept", image ? "image/webp,image/apng,image/*,*/*;q=0.8" : "*/*");
-        if (body is not null) request.Content = JsonContent.Create(body);
+        if (body is not null) request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
         var response = await http.SendAsync(request);
         if (!response.IsSuccessStatusCode && !(allowRejectedAnswer && (int)response.StatusCode == 422))
         {

@@ -2,7 +2,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 
-namespace NosCore.ClientLab.Launcher.Services;
+namespace NosCore.ClientLab.Accounts;
 
 /// <summary>The same NosCore session/code protocol used by the established browser runner.</summary>
 public static class PrivateServerAuthentication
@@ -20,10 +20,10 @@ public static class PrivateServerAuthentication
         using var http = new HttpClient(handler) { BaseAddress = endpoint, Timeout = TimeSpan.FromSeconds(15) };
         async Task<JsonObject> Post(string path, JsonObject body)
         {
-            using var response = await http.PostAsJsonAsync(path, body);
+            using var response = await http.PostAsync(path, new StringContent(body.ToJsonString(), System.Text.Encoding.UTF8, "application/json"));
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException($"Private server rejected the sign-in request (HTTP {(int)response.StatusCode}).");
-            return (await response.Content.ReadFromJsonAsync<JsonObject>()) ?? throw new InvalidDataException("The private server returned an empty response.");
+            return JsonNode.Parse(await response.Content.ReadAsStringAsync()) as JsonObject ?? throw new InvalidDataException("The private server returned an empty response.");
         }
         var session = await Post("api/v1/auth/thin/sessions", new JsonObject {
             ["identity"] = username.Trim(), ["password"] = password, ["gfLang"] = "EN", ["locale"] = "en-GB", ["mfa"] = null });
