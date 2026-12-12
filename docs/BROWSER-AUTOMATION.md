@@ -164,11 +164,13 @@ a fixed address. `{op: 'api'}` lists what this build resolved (0 = not found).
 | `{op:'pickup', id}`, `{op:'collect', id}`, `{op:'rest'}` | Picks up, collects from a map object, sits or stands |
 | `{op:'use_item', vnum}` or `{op:'use_item', pocket, slot}` | A double click on the inventory item |
 | `{op:'dialogs'}` | Open yes/no boxes (revive, teleport offers, confirmations): their text and what Yes and No answer |
+| `{op:'info_boxes'}`, `{op:'info_confirm', text, index}` | Open info boxes (a message such as "Enter the price." with one Confirm button), and a press on Confirm of the one whose text contains `text` (or the one at `index`) |
 | `{op:'answer', yes, text, index}` | Presses the Yes or No button of the box whose text or answers contain `text` (or the one at `index`) |
 | `{op:'npc_dialog'}`, `{op:'talk_choose', index, text}`, `{op:'close_npc_dialog'}` | Whether the NPC talk window is open with its lines and the command each sends, a click on one line, and ending the talk by clicking its last line (End Dialogue), which sends what the server waits for, such as the `n_run` that spawns a time-space room (`interact` and `draw_item` end a leftover talk first) |
 | `{op:'offer'}`, `{op:'answer_offer', accept}` | The offer window a talk line such as Get Quest opens instead of sending its command, and its buttons: accept sends the command, otherwise back to the talk |
 | `{op:'reward_window'}`, `{op:'draw_item'}` | Whether the reward window (time-space score, raid box) is open and drawn, and its Draw Item button (closes a talk window first, which would swallow the click) |
 | `{op:'bazaar_window'}`, `{op:'bazaar_search', name, page}` | Whether the NosBazaar window is open, and a search: the name goes into its Name field, then page 0 presses Search and a later page does what the page arrows do; the client builds and sends `c_blist` |
+| `{op:'bazaar_list', pocket, slot, amount, price}` | Lists an inventory item: opens the List tab and the item's pocket, drops the item on the List tab's slot, enters the amount in the box a stack opens, types the price per unit and presses List; the client checks them and sends `c_reg` |
 | `{op:'shop'}` | The open item shop or Academy (skill shop): which one, and every entry with its slot, vnum and name, read through every row of the scroll bar |
 | `{op:'shop_buy', slot, amount}` | A click on the item shop slot, then the amount typed into the box it opens and its OK pressed; the client sends `buy` |
 | `{op:'shop_learn', vnum}` | A click on the Academy skill, which opens the client's learn confirmation; answer it with `answer` and the client plays its learning bar before sending `buy` |
