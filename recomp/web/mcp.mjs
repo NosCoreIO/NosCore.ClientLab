@@ -29,7 +29,7 @@ const defaults = { url: arg('--url', 'http://127.0.0.1:8090/'), params: arg('--p
 defaults.guard = arg('--guard', process.env.CLIENTLAB_GUARD || (defaults.log ? `${defaults.log}.guard.json` : ''));
 // Reads (state, screenshots, memory) are left out of the action log.
 const QUIET = new Set(['client_state', 'skills', 'inventory', 'map_grid', 'dialogs', 'screenshot', 'before_after', 'client_log', 'read_memory',
-  'find_signature', 'client_api', 'packets', 'wait_for', 'portals', 'quests', 'parcels']);
+  'find_signature', 'client_api', 'packets', 'wait_for', 'portals', 'quests', 'parcels', 'shop']);
 function logAction(name, args, content, error) {
   if (!defaults.log || QUIET.has(name)) return;
   let result = content?.type === 'text' ? content.text : content?.type;
