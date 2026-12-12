@@ -141,6 +141,12 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     bazaarPage: '53 8B D8 83 BB ?? ?? 00 00 00 7E ?? 80 BB ?? ?? 00 00 00 75 ?? 80 BB ?? ?? 00 00 00 75 ?? FF 8B ?? ?? 00 00 33 D2 8B C3 E8',
     // An edit field's text setter: (edit, WideString); it stores the text with `lea eax, [ebx + text]` at +30.
     setEditText: '53 56 8B F2 8B D8 33 C0 89 83 80 00 00 00 33 C0 89 83 8C 00 00 00 8D 43 74 E8',
+    // The n_inv handler filling the NPC shop window behind this slot.
+    shopWindow: 'A1 ?? ?? ?? ?? 8B 00 E8 ?? ?? ?? ?? A1 ?? ?? ?? ?? 8B 00 E8 ?? ?? ?? ?? D8 1D',
+    // The n_inv handler clearing the skill shop window's list behind this slot before refilling it.
+    skillShopWindow: 'A1 ?? ?? ?? ?? 8B 00 8B 80 2C 01 00 00 8B 10 FF 52 08',
+    // A shop slot's buy action reusing the amount box behind this slot: it stores the slot in the box (+0xe0).
+    amountBox: 'A1 ?? ?? ?? ?? 8B 00 8B D7 E8 ?? ?? ?? ?? A1 ?? ?? ?? ?? 8B 00 89 B8 E0 00 00 00',
     // The parcel handler adding a received parcel to the Postbox behind this slot: (window, packet).
     postbox: 'A1 ?? ?? ?? ?? 8B 00 8B D3 E8 ?? ?? ?? ?? A1 ?? ?? ?? ?? 8B 00 E8 ?? ?? ?? ?? 85 C0 7E',
     // A received parcel row's Receive button: (row, button); it sends pcl 4 then pcl 2 with the parcel id.
@@ -177,6 +183,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       questSelect: scan(SIG.questSelect), questButton: scan(SIG.questButton),
       bazaarWindow: global(SIG.bazaarWindow), bazaarSearch: scan(SIG.bazaarSearch), bazaarPage: scan(SIG.bazaarPage),
       setEditText: scan(SIG.setEditText),
+      shopWindow: global(SIG.shopWindow), skillShopWindow: global(SIG.skillShopWindow), amountBox: global(SIG.amountBox),
       postbox: global(SIG.postbox), parcelReceive: scan(SIG.parcelReceive), parcelDelete: scan(SIG.parcelDelete),
     };
     return api;
@@ -331,7 +338,10 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     return 0;
   };
   const sceneList = (k) => ptr(obj('scene') + SCENE[k]);
-  const entity = (id) => findIn(sceneList('monsters'), id) || findIn(sceneList('npcs'), id) || findIn(sceneList('players'), id);
+  // Monsters, NPCs and players number their ids apart, so the same id can name one of each; kind picks the list.
+  const ENTITY_LISTS = { monster: 'monsters', npc: 'npcs', player: 'players' };
+  const entity = (id, kind) => (kind ? [ENTITY_LISTS[kind] ?? need(null, `kind is monster, npc or player, not ${kind}`)] : ['monsters', 'npcs', 'players'])
+    .reduce((found, list) => found || findIn(sceneList(list), id), 0);
   const need = (v, what) => { if (!v) throw new Error(what); return v; };
   const player = () => need(obj('player'), 'not in the world');
 
@@ -428,10 +438,10 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       call(resolve().walk, mgr, ((y & 0xffff) << 16) | (x & 0xffff), 0, [1]);
       return { mates: mateList().length ? moveMates(x, y) : [] };
     },
-    select({ id }) { selectEntity(need(entity(id), `no entity ${id} on this map`)); },
+    select({ id, kind }) { selectEntity(need(entity(id, kind), `no ${kind ?? 'entity'} ${id} on this map`)); },
     // What a click on a monster, NPC or player does: select it, walk up to it, then attack or talk with the armed skill.
-    interact({ id }) {
-      const e = need(entity(id), `no entity ${id} on this map`);
+    interact({ id, kind }) {
+      const e = need(entity(id, kind), `no ${kind ?? 'entity'} ${id} on this map`);
       standing();
       // A talk window left open (a time-space guide's line) swallows the next NPC's menu.
       closeNpcDialog();
@@ -723,6 +733,80 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     return 0;
   }
 
+  // An NPC shop window shows its entries in a grid of slot controls and moves the grid a row at a time through its scroll
+  // bar's OnChange (+0x80, object +0x84). The item shop and the skill shop lay the grid out at different offsets. A slot
+  // keeps its record at +0xb0 and the action that a click on it runs at +0xa0 (object +0xa4): for an item it opens the
+  // amount box, for a skill it asks to learn it. An item record is laid out like an inventory item: the definition at
+  // +0x08 (vnum +0x30, name +0x38) and the shop slot at +0x1e; a skill record keeps the skill definition at +0x08 and
+  // the skill vnum at +0x1e.
+  const SHOPS = {
+    items: { window: 'shopWindow', columns: 0xc8, count: 0xca, slots: 0xcc, scroll: 0x12c,
+      entry: (record) => { const def = ptr(record + 0x08); return { slot: s16(record + 0x1e), vnum: i32(def + 0x30), name: str(ptr(def + 0x38)) }; } },
+    skills: { window: 'skillShopWindow', columns: 0x128, count: 0x12a, slots: 0xc8, scroll: 0x130,
+      entry: (record) => { const def = ptr(record + 0x08); return { vnum: s16(record + 0x1e), name: str(ptr(def + SKILL.name)) }; } },
+  };
+  const SHOP_SLOT = { record: 0xb0, action: 0xa0, actionSelf: 0xa4 };
+  const SCROLL = { onChange: 0x80, onChangeSelf: 0x84 };
+  // The amount box an item opens: its amount field (+0xbc) and the OK action (+0x30, object +0x34).
+  const AMOUNT_BOX = { edit: 0xbc, ok: 0x30, okSelf: 0x34 };
+  const shopOpen = (kind) => { const w = obj(SHOPS[kind].window); return !!(w && u8(w + CONTROL.visible)); };
+  function shownEntries(kind, w) {
+    const layout = SHOPS[kind], out = [];
+    for (let i = 0, n = Math.min(u8(w + layout.count), 64); i < n; i++) {
+      const widget = ptr(w + layout.slots + 4 * i), record = widget ? ptr(widget + SHOP_SLOT.record) : 0;
+      if (record) out.push({ ...layout.entry(record), widget });
+    }
+    return out;
+  }
+  function scrollShop(kind, w, row) {
+    const bar = need(ptr(w + SHOPS[kind].scroll), 'the shop window has no scroll bar');
+    call(need(u32(bar + SCROLL.onChange), 'the shop scroll bar has no handler'), u32(bar + SCROLL.onChangeSelf), bar, row);
+  }
+  // Every entry of the shop, read by moving the grid through its rows as the scroll bar does, then back to the top.
+  function shopEntries(kind) {
+    const w = need(shopOpen(kind) && obj(SHOPS[kind].window), `no NPC ${kind === 'skills' ? 'skill ' : ''}shop window is open`);
+    const key = kind === 'skills' ? 'vnum' : 'slot', entries = new Map();
+    for (let row = 0; row < 256; row++) {
+      scrollShop(kind, w, row);
+      const shown = shownEntries(kind, w), before = entries.size;
+      shown.forEach((e, i) => entries.has(e[key]) || entries.set(e[key], { ...e, index: row * Math.max(u8(w + SHOPS[kind].columns), 1) + i }));
+      if (entries.size === before || shown.length < u8(w + SHOPS[kind].count)) break;
+    }
+    scrollShop(kind, w, 0);
+    return { w, entries: [...entries.values()] };
+  }
+  // Scrolls the entry into view and runs its slot's click action, as the player does.
+  function clickEntry(kind, w, entry, matches) {
+    scrollShop(kind, w, Math.floor(entry.index / Math.max(u8(w + SHOPS[kind].columns), 1)));
+    const shown = need(shownEntries(kind, w).find(matches), 'the shop did not show the entry');
+    call(need(u32(shown.widget + SHOP_SLOT.action), 'the shop slot has no action'), u32(shown.widget + SHOP_SLOT.actionSelf), shown.widget);
+    scrollShop(kind, w, 0);
+  }
+  const listEntries = (kind) => shopEntries(kind).entries.map(({ widget, index, ...e }) => e);
+  const shop = () => ({ open: shopOpen('items'), items: shopOpen('items') ? listEntries('items') : [],
+    skillsOpen: shopOpen('skills'), skills: shopOpen('skills') ? listEntries('skills') : [] });
+  // Opens the item's amount box and presses its OK, as the player does: the client fills in the shop and the slot and sends buy.
+  function shopBuy({ slot, amount = 1 }) {
+    if (!Number.isInteger(amount) || amount < 1) throw new Error('amount is a whole number from 1');
+    const { w, entries } = shopEntries('items');
+    const pick = need(entries.find((e) => e.slot === slot),
+      `the shop sells nothing in slot ${slot}; it has ${entries.map((e) => `${e.slot} ${e.name}`).join(', ') || 'nothing'}`);
+    clickEntry('items', w, pick, (e) => e.slot === slot);
+    const box = need(obj('amountBox'), 'the amount box did not open');
+    const edit = need(ptr(box + AMOUNT_BOX.edit), 'the amount box has no amount field');
+    call(need(resolve().setEditText, 'edit field code not found in this build'), edit, wideText(String(amount)));
+    call(need(u32(box + AMOUNT_BOX.ok), 'the amount box has no OK action'), u32(box + AMOUNT_BOX.okSelf), box);
+    return { slot, vnum: pick.vnum, name: pick.name, amount, dialogs: dialogs() };
+  }
+  // A click on a skill the character may learn asks to confirm; Yes sends buy with the skill.
+  function shopLearn({ vnum }) {
+    const { w, entries } = shopEntries('skills');
+    const pick = need(entries.find((e) => e.vnum === vnum),
+      `the skill shop has no skill ${vnum}; it has ${entries.map((e) => `${e.vnum} ${e.name}`).join(', ') || 'nothing'}`);
+    clickEntry('skills', w, pick, (e) => e.vnum === vnum);
+    return { vnum, name: pick.name, dialogs: dialogs() };
+  }
+
   // ---- requests ----
   function serve(req) {
     switch (req.op) {
@@ -747,6 +831,9 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       case 'bazaar_window': return { open: bazaarOpen() };
       case 'bazaar_search': return bazaarSearch(req);
       case 'parcels': return parcels();
+      case 'shop': return shop();
+      case 'shop_buy': return shopBuy(req);
+      case 'shop_learn': return shopLearn(req);
       case 'parcel_button': return parcelButton(req);
       case 'api': return Object.fromEntries(Object.entries(resolve()).map(([k, v]) => [k, v >>> 0]));
       case 'read': {
