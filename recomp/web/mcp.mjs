@@ -811,7 +811,7 @@ const TOOLS = [
   { name: 'info_confirm', description: 'Press Confirm on an open info box (a message such as "Your inventory is full!" or "Enter the price."), as its button does: the one whose text contains text, else the one at index, else the first.',
     inputSchema: obj({ text: { type: 'string' }, index: { type: 'integer' } }),
     run: (a) => pressed({ op: 'info_confirm', text: a.text, index: a.index }).then(json) },
-  { name: 'close_talk', description: 'End the NPC talk by pressing its last line (End Dialogue), which sends what the server waits for, such as the n_run that starts a time-space room. A window with no line is just closed. interact and draw_item do this first.',
+  { name: 'close_talk', description: 'End the NPC talk by pressing its last line (End Dialogue), turning to the last page first, which sends what the server waits for, such as the n_run that starts a time-space room. A window whose last page has no line is just closed. interact and draw_item do this first.',
     inputSchema: obj(), run: () => pressed({ op: 'close_npc_dialog' }).then(json) },
   { name: 'answer_offer', description: 'Answer the offer window some talk lines open (Get Quest): accept sends the line\'s command, as its first button does; otherwise it goes back to the talk.',
     inputSchema: obj({ accept: { type: 'boolean' } }, ['accept']), run: (a) => pressed({ op: 'answer_offer', accept: a.accept }).then(json) },

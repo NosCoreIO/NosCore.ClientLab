@@ -619,12 +619,15 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
   }
 
   // The last line is the one that ends the talk (End Dialogue): pressing it sends what the server waits for, such as
-  // the n_run that spawns a time-space room. Only a window with no line is closed without a command.
+  // the n_run that spawns a time-space room. Only a window whose last page has no line is closed without a command.
   function closeNpcDialog() {
     if (!npcDialogOpen()) return false;
+    const w = obj('npcDialog');
+    // End Dialogue is only on the last page; the X on an earlier page closes the window without telling the server.
+    const lastPage = resolve().talkPage;
+    if (!talkLines().length && lastPage && button(w, lastPage, TALK_BUTTON.last)) press(w, lastPage, TALK_BUTTON.last, 'last page');
     const lines = talkLines();
     if (lines.length) return chooseTalk({ index: lines.length - 1 });
-    const w = obj('npcDialog');
     call(u32(u32(w) + NPC_DIALOG.close), w, 0);
     return true;
   }
