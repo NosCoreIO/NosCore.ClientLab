@@ -29,7 +29,7 @@ const defaults = { url: arg('--url', 'http://127.0.0.1:8090/'), params: arg('--p
 defaults.guard = arg('--guard', process.env.CLIENTLAB_GUARD || (defaults.log ? `${defaults.log}.guard.json` : ''));
 // Reads (state, screenshots, memory) are left out of the action log.
 const QUIET = new Set(['client_state', 'skills', 'inventory', 'map_grid', 'dialogs', 'screenshot', 'before_after', 'client_log', 'read_memory',
-  'find_signature', 'client_api', 'packets', 'wait_for', 'portals', 'quests', 'parcels']);
+  'find_signature', 'client_api', 'packets', 'wait_for', 'portals', 'quests', 'parcels', 'shop']);
 function logAction(name, args, content, error) {
   if (!defaults.log || QUIET.has(name)) return;
   let result = content?.type === 'text' ? content.text : content?.type;
@@ -478,8 +478,8 @@ function setGuard(a) {
 }
 
 // The client walks up to the entity before it acts, so this returns once the character has stood still for a second.
-async function interact({ id, wait = true, timeout = 20 }) {
-  await control({ op: 'interact', id });
+async function interact({ id, kind, wait = true, timeout = 20 }) {
+  await control({ op: 'interact', id, kind });
   if (!wait) return 'walking';
   let last = null, still = 0;
   for (const end = Date.now() + timeout * 1000; Date.now() < end; await sleep(250)) {
@@ -757,6 +757,7 @@ function gridPath(grid, from, to, avoid = () => false) {
 
 const json = (v) => ({ type: 'text', text: typeof v === 'string' ? v : JSON.stringify(v, null, 1) });
 const id = { type: 'integer', description: 'Entity id, from client_state' };
+const kind = { type: 'string', enum: ['monster', 'npc', 'player'], description: 'Which list the id is in, when a monster, an NPC and a player share it; the first match otherwise' };
 const obj = (properties = {}, required = []) => ({ type: 'object', properties, required });
 
 const TOOLS = [
@@ -780,9 +781,9 @@ const TOOLS = [
     inputSchema: obj({ x: { type: 'integer' }, y: { type: 'integer' }, wait: { type: 'boolean' }, timeout: { type: 'number', description: 'Seconds' },
       through_portal: { type: 'boolean', description: 'Allow a cell on or next to a portal (refused otherwise)' } }, ['x', 'y']),
     run: (a) => walk(a).then(json) },
-  { name: 'select', description: 'Select a monster, NPC or player as the target, like clicking it once.', inputSchema: obj({ id }, ['id']), run: (a) => control({ op: 'select', id: a.id }).then(json) },
+  { name: 'select', description: 'Select a monster, NPC or player as the target, like clicking it once.', inputSchema: obj({ id, kind }, ['id']), run: (a) => control({ op: 'select', id: a.id, kind: a.kind }).then(json) },
   { name: 'interact', description: 'Act on an entity like clicking it: walk up to it, then attack a monster with the armed skill or talk to an NPC. Waits until the character has stopped walking unless wait is false.',
-    inputSchema: obj({ id, wait: { type: 'boolean' }, timeout: { type: 'number', description: 'Seconds' } }, ['id']), run: (a) => interact(a).then(json) },
+    inputSchema: obj({ id, kind, wait: { type: 'boolean' }, timeout: { type: 'number', description: 'Seconds' } }, ['id']), run: (a) => interact(a).then(json) },
   { name: 'use_skill', description: 'Arm a skill by cast id (0 is the basic attack) and use it on a target, like the skill bar.',
     inputSchema: obj({ cast_id: { type: 'integer' }, target: id, wait: { type: 'number', description: 'Seconds to wait for the skill to come off cooldown, default 5' } }, ['cast_id']),
     run: (a) => useSkill(a).then(json) },
@@ -856,6 +857,14 @@ const TOOLS = [
   { name: 'parcel_receive', description: 'Press Receive on a received parcel of the Postbox, as its button does (the client sends pcl 4 then pcl 2 with the parcel id). remove presses the row\'s delete button instead, which opens a Delete? box: answer_dialog yes sends pcl 5.',
     inputSchema: obj({ id: { type: 'integer', description: 'Parcel id, from parcels' }, remove: { type: 'boolean' } }, ['id']),
     run: (a) => pressed({ op: 'parcel_button', id: a.id, remove: !!a.remove }).then(json) },
+  { name: 'shop', description: 'What the open NPC shop windows offer, read by scrolling their grids as the scroll bar does: the items (shop slot, which buy sends, vnum and name) and the skills of a skill shop (vnum and name).',
+    inputSchema: obj(), run: () => control({ op: 'shop' }).then(json) },
+  { name: 'shop_buy', description: 'Buy an item of the open NPC shop window by shop slot through its own amount box: the shop slot opens the box, the amount is typed into it and its OK is pressed, and the client sends buy (listed under sent).',
+    inputSchema: obj({ slot: { type: 'integer', description: 'Shop slot, from shop' }, amount: { type: 'integer', description: 'Default 1' } }, ['slot']),
+    run: (a) => pressed({ op: 'shop_buy', slot: a.slot, amount: a.amount ?? 1 }).then(json) },
+  { name: 'shop_learn', description: 'Click a skill of the open skill shop window by skill vnum, as the player does. The client asks to confirm a skill the character may learn (answer_dialog yes sends buy with the skill) and does nothing for one it may not.',
+    inputSchema: obj({ vnum: { type: 'integer', description: 'Skill vnum, from shop' } }, ['vnum']),
+    run: (a) => pressed({ op: 'shop_learn', vnum: a.vnum }).then(json) },
   { name: 'pets', description: 'The mates (pets and partners) the client drives: id, vnum, name, cell, HP %, current order and stance.',
     inputSchema: obj(), run: () => control({ op: 'mates' }).then(json) },
   { name: 'pet_attack', description: 'Order the mates to attack a monster, as a click on it with the mates in control does (the client then sends suctl). A monster with a dialog is hit this way only.',

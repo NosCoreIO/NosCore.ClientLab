@@ -158,8 +158,8 @@ a fixed address. `{op: 'api'}` lists what this build resolved (0 = not found).
 | `{op:'state', radius, vnums, kinds}` | Character (id, name, map, cell, level, HP/MP, sitting), target, monsters, NPCs, players, ground items, nearest first with their `distance`; the optional filters keep entities within `radius` cells, with those `vnums`, or only some lists |
 | `{op:'skills'}`, `{op:'inventory'}`, `{op:'grid'}` | Learned skills, inventory, the map's walkability grid |
 | `{op:'walk', x, y}` | A floor click on that cell |
-| `{op:'select', id}` | Selects the entity as the target |
-| `{op:'interact', id}` | A click on the entity: select it, walk up, then attack with the armed skill or talk |
+| `{op:'select', id, kind}` | Selects the entity as the target; `kind` (`monster`, `npc`, `player`) picks the list when a monster and an NPC share the id |
+| `{op:'interact', id, kind}` | A click on the entity: select it, walk up, then attack with the armed skill or talk |
 | `{op:'skill', castId, target}` | Selects the target, arms the skill from the skill bar and uses it; refused while sitting, on cooldown or out of range |
 | `{op:'pickup', id}`, `{op:'collect', id}`, `{op:'rest'}` | Picks up, collects from a map object, sits or stands |
 | `{op:'use_item', vnum}` or `{op:'use_item', pocket, slot}` | A double click on the inventory item |
@@ -169,6 +169,9 @@ a fixed address. `{op: 'api'}` lists what this build resolved (0 = not found).
 | `{op:'offer'}`, `{op:'answer_offer', accept}` | The offer window a talk line such as Get Quest opens instead of sending its command, and its buttons: accept sends the command, otherwise back to the talk |
 | `{op:'reward_window'}`, `{op:'draw_item'}` | Whether the reward window (time-space score, raid box) is open and drawn, and its Draw Item button (closes a talk window first, which would swallow the click) |
 | `{op:'bazaar_window'}`, `{op:'bazaar_search', name, page}` | Whether the NosBazaar window is open, and a search: the name goes into its Name field, then page 0 presses Search and a later page does what the page arrows do; the client builds and sends `c_blist` |
+| `{op:'shop'}` | The open item shop or Academy (skill shop): which one, and every entry with its slot, vnum and name, read through every row of the scroll bar |
+| `{op:'shop_buy', slot, amount}` | A click on the item shop slot, then the amount typed into the box it opens and its OK pressed; the client sends `buy` |
+| `{op:'shop_learn', vnum}` | A click on the Academy skill, which opens the client's learn confirmation; answer it with `answer` and the client plays its learning bar before sending `buy` |
 | `{op:'mates'}` | The mates the client drives: entity info plus their current order and stance |
 | `{op:'pet_attack', target, pet}` | A click on a monster with the mates in control: each mate (or only `pet`) attacks it until it dies or gets a new order |
 | `{op:'pet_move', x, y, pet}` | A floor click with the mates in control: each mate (or only `pet`) walks to the cell |
