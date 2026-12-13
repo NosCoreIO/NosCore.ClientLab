@@ -338,11 +338,12 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
   function grid() {
     const g = ptr(obj('scene') + SCENE.grid), w = u16(g), h = u16(g + 2);
     if (!g || !w || !h || w > 1024 || h > 1024) return null;
-    // One character per row cell: '.' walkable, '#' blocked.
+    // One character per row cell: '.' walkable, '#' blocked. Only the obstacle bit stops a player; the other bits
+    // mark things such as line of sight.
     const rows = [];
     for (let y = 0; y < h; y++) {
       let row = '';
-      for (let x = 0; x < w; x++) row += HEAPU8[g + 4 + x + y * w] ? '#' : '.';
+      for (let x = 0; x < w; x++) row += HEAPU8[g + 4 + x + y * w] & 1 ? '#' : '.';
       rows.push(row);
     }
     return { width: w, height: h, rows };
