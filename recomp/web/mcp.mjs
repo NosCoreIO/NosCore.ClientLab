@@ -529,16 +529,20 @@ async function useSkill({ cast_id: castId, target = 0, wait = 5 }) {
   await control({ op: 'skill', castId, target });
   // With the packet log on, the cast counts only once the client has sent it. A hit can delay or cancel the cast, so
   // it is tried once more while the skill is still off cooldown.
+  // Only a u_s/u_as for this cast id counts: the client can walk up and swing the basic attack (cast id 0) instead.
   if (seq) {
+    const cast = new RegExp(`^(\\d+ )?u_(s|as) ${castId} `);
+    let other;
     for (let attempt = 0; attempt < 2; attempt++) {
       for (const end = Date.now() + 3000; Date.now() < end; await sleep(100)) {
         const { list } = await packetsSince(seq, { direction: 'send' });
-        if (list.some((p) => /^(\d+ )?u_(s|as) /.test(p.raw))) return attempt ? 'cast on the second try' : 'cast';
+        if (list.some((p) => cast.test(p.raw))) return attempt ? 'cast on the second try' : 'cast';
+        other ??= list.find((p) => /^(\d+ )?u_(s|as) /.test(p.raw))?.raw.replace(/^\d+ /, '');
       }
       if (attempt || !(await control({ op: 'skills' })).find((k) => k.castId === castId)?.ready) break;
       await control({ op: 'skill', castId, target });
     }
-    throw new Error(`the client sent no u_s for skill ${castId}${target ? ` on ${target}` : ''}`);
+    throw new Error(`the client sent no u_s for skill ${castId}${target ? ` on ${target}` : ''}${other ? ` (it sent ${other} instead)` : ''}`);
   }
   return 'cast';
 }
