@@ -186,6 +186,25 @@ server over stdio. It opens its own Chromium on the game host:
 claude mcp add clientlab -- node /path/to/NosCore.ClientLab/recomp/web/mcp.mjs --url http://127.0.0.1:8090/ --params PORT_SCREEN=1280x720
 ```
 
+### From shell scripts
+
+A script that has no MCP client runs the same tools as steps: a JSON array of `[tool, args]` pairs (or
+`{ "tool": ..., "args": ... }`), plus `["sleep", { "ms": 1500 }]`. Each step prints one line with its result and time,
+images are left out (pass `save` to `screenshot`), and the run stops at the first failed step with a non-zero exit.
+`--steps @file.json` reads them from a file.
+
+```bash
+# One run: opens the browser, runs the steps, closes it.
+node recomp/web/mcp.mjs --params PORT_SCREEN=1280x720 --steps '[["enter_world"],["screenshot",{"save":"shots/world.png"}]]'
+# Keep one browser across many shell commands: start the MCP with an HTTP port (loopback only)...
+nohup node recomp/web/mcp.mjs --params PORT_SCREEN=1280x720 --http 9300 </dev/null >mcp.log 2>&1 &
+# ...then send it steps; the character stays logged in between them.
+node recomp/web/mcp.mjs --to http://127.0.0.1:9300 --steps '[["walk",{"x":80,"y":112}],["client_state"]]'
+```
+
+The HTTP port takes `POST /steps` with the same array and answers 200, or 422 when a step failed. Its steps and an MCP
+client's tool calls run one after another on the same page.
+
 `enter_world` picks the first server and channel and the character slot; the other tools then work on the character
 in the world. On another server's character select, pass `slot` (or start the MCP with `--slot x,y`) as the
 character's position on a screenshot. `screenshot` returns its size, and `click` and `slot` take that screenshot's
