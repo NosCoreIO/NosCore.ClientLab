@@ -248,12 +248,24 @@ async function waitLog(re, seconds, after = 0) {
   return false;
 }
 
-// Packets the client sent or received after seq, newest last, filtered by header, direction and text.
-async function packetsSince(seq, { header, direction, contains } = {}) {
-  const log = await page.evaluate(() => window.packetLog ?? null);
-  if (!log) throw new Error('this client keeps no packet log: open it with PORT_PACKET_LOG=1 (the launcher\'s packet logger setting)');
-  return { seq: log.seq, list: log.list.filter((p) => p.seq > seq && (!direction || p.direction === direction)
-    && (!header || p.raw.split(' ')[0] === header || p.raw.split(' ')[1] === header) && (!contains || p.raw.includes(contains))) };
+// Packets the client sent or received after seq, newest last, filtered by header, direction and text, at most the last
+// limit of them. The filter runs in the page, so a poll copies only those lines out of the log, not the whole log.
+async function packetsSince(seq, filter = {}, limit = Infinity) {
+  const found = await page.evaluate(({ seq, header, direction, contains, limit }) => {
+    const log = window.packetLog;
+    if (!log) return null;
+    const list = [];
+    for (let i = log.list.length - 1; i >= 0 && log.list[i].seq > seq && (limit === null || list.length < limit); i--) {
+      const p = log.list[i];
+      if (direction && p.direction !== direction) continue;
+      if (contains && !p.raw.includes(contains)) continue;
+      if (header) { const f = p.raw.split(' ', 2); if (f[0] !== header && f[1] !== header) continue; }
+      list.push(p);
+    }
+    return { seq: log.seq, list: list.reverse() };
+  }, { seq, header: filter.header, direction: filter.direction, contains: filter.contains, limit: Number.isFinite(limit) ? limit : null });
+  if (!found) throw new Error('this client keeps no packet log: open it with PORT_PACKET_LOG=1 (the launcher\'s packet logger setting)');
+  return found;
 }
 const packetSeq = async () => (page ? (await page.evaluate(() => window.packetLog?.seq ?? 0).catch(() => 0)) : 0);
 // Where wait_for starts: the packet count just before the last action, so a reply that came before the call is not missed.
@@ -885,7 +897,7 @@ const TOOLS = [
   { name: 'packets', description: 'The last packets the client sent and received (newest last), optionally filtered by header, direction and text.',
     inputSchema: obj({ header: { type: 'string' }, direction: { type: 'string', enum: ['send', 'recv'] }, contains: { type: 'string' },
       last: { type: 'integer', description: 'How many, default 30' } }),
-    run: async (a) => { await ensurePage(); return json((await packetsSince(0, a)).list.slice(-(a.last || 30)).map((p) => `${p.direction} ${p.raw}`)); } },
+    run: async (a) => { await ensurePage(); return json((await packetsSince(0, a, a.last || 30)).list.map((p) => `${p.direction} ${p.raw}`)); } },
   { name: 'draw_item', description: 'Press Draw Item on the reward window (time-space score, raid box), as its button does: the client sends rsel and the server answers with repay. Closes a talk window first.',
     inputSchema: obj(), run: () => pressed({ op: 'draw_item' }).then(json) },
   { name: 'time_space_start', description: 'Press START on the time-space window a stone opens (rbr), as its button does; the client picks the request it sends (the result lists it). record presses the record-attempt button instead.',
