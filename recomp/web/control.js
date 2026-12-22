@@ -492,10 +492,10 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     walk({ x, y }) {
       const mgr = player();
       call(resolve().preWalk, mgr);
-      const cell = ((y & 0xffff) << 16) | (x & 0xffff);
+      const cell = ((y & 0xffff) << 16) | (x & 0xffff), ordered = matesInControl();
+      const order = ordered.length && need(resolve().mateClickMove, 'mate click order not found');
       call(resolve().walk, mgr, cell, 0, [1]);
-      const ordered = matesInControl();
-      if (ordered.length) call(need(resolve().mateClickMove, 'mate click order not found'), need(obj('mateManager'), 'no mate manager'), cell >>> 0);
+      if (order) call(order, obj('mateManager'), cell >>> 0);
       return { mates: ordered.map(({ ai, e }) => ({ id: i32(e + ENT.id), stance: u8(ai + MATE.stance) })) };
     },
     select({ id, kind }) { selectEntity(need(entity(id, kind), `no ${kind ?? 'entity'} ${id} on this map`)); },
