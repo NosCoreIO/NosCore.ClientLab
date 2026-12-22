@@ -685,7 +685,7 @@
   }
   // A move says which buttons are really down. One the game still holds was released where the page could not see it
   // (outside the game, or a drag whose release never reached the page), so it is let go before the move.
-  const BUTTON_BITS = [1, 4, 2];
+  const BUTTON_BITS = [1, 4, 2, 8, 16];
   function syncButtons(e) {
     for (const button of heldButtons)
       if (!(e.buttons & BUTTON_BITS[button])) { heldButtons.delete(button); send(IN.up, button, ...pos(e)); }
