@@ -163,6 +163,8 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     shopWindow: 'A1 ?? ?? ?? ?? 8B 00 E8 ?? ?? ?? ?? A1 ?? ?? ?? ?? 8B 00 E8 ?? ?? ?? ?? D8 1D',
     // The n_inv handler clearing the skill shop window's list behind this slot before refilling it.
     skillShopWindow: 'A1 ?? ?? ?? ?? 8B 00 8B 80 2C 01 00 00 8B 10 FF 52 08',
+    // The n_inv handler adding a plus skill to the Skill Academy window (its class skills tab) behind this slot.
+    skillAcademyWindow: 'A1 ?? ?? ?? ?? 8B 00 8B 80 20 01 00 00 8B D3',
     // A shop slot's buy action reusing the amount box behind this slot: it stores the slot in the box (+0xe0).
     amountBox: 'A1 ?? ?? ?? ?? 8B 00 8B D7 E8 ?? ?? ?? ?? A1 ?? ?? ?? ?? 8B 00 89 B8 E0 00 00 00',
     // The parcel handler adding a received parcel to the Postbox behind this slot: (window, packet).
@@ -204,7 +206,8 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       bazaarRegister: scan(SIG.bazaarRegister), saleAmountBox: global(SIG.saleAmountBox), tabStrip: scanAll(SIG.tabStrip),
       inventoryTab: scan(SIG.inventoryTab),
       infoBoxes: global(SIG.infoBoxes), infoText: (() => { const site = scan(SIG.infoBoxes); return site ? u32(site + 23) : 0; })(),
-      shopWindow: global(SIG.shopWindow), skillShopWindow: global(SIG.skillShopWindow), amountBox: global(SIG.amountBox),
+      shopWindow: global(SIG.shopWindow), skillShopWindow: global(SIG.skillShopWindow),
+      skillAcademyWindow: global(SIG.skillAcademyWindow), amountBox: global(SIG.amountBox),
       postbox: global(SIG.postbox), parcelReceive: scan(SIG.parcelReceive), parcelDelete: scan(SIG.parcelDelete),
     };
     return api;
@@ -830,13 +833,19 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
   // keeps its record at +0xb0 and the action that a click on it runs at +0xa0 (object +0xa4): for an item it opens the
   // amount box, for a skill it asks to learn it. An item record is laid out like an inventory item: the definition at
   // +0x08 (vnum +0x30, name +0x38) and the shop slot at +0x1e; a skill record keeps the skill definition at +0x08 and
-  // the skill vnum at +0x1e.
+  // the skill vnum at +0x1e and whether the character may learn it at +0x11.
+  // The Skill Academy window (the Academy's class skills tab) has two grids: the basic skills, and below them the plus
+  // skills of the basic skill last selected, at most 10 without a count of their own. A slot's +0x98 action (object
+  // +0x9c) selects its basic skill and fills the plus grid.
+  const skillEntry = (record) => ({ vnum: s16(record + 0x1e), name: str(ptr(ptr(record + 0x08) + SKILL.name)), learnable: !!u8(record + 0x11) });
   const SHOPS = {
     items: { window: 'shopWindow', columns: 0xc8, count: 0xca, slots: 0xcc, scroll: 0x12c,
       entry: (record) => { const def = ptr(record + 0x08); return { slot: s16(record + 0x1e), vnum: i32(def + 0x30), name: str(ptr(def + 0x38)) }; } },
-    skills: { window: 'skillShopWindow', columns: 0x128, count: 0x12a, slots: 0xc8, scroll: 0x130,
-      entry: (record) => { const def = ptr(record + 0x08); return { vnum: s16(record + 0x1e), name: str(ptr(def + SKILL.name)) }; } },
+    skills: { window: 'skillShopWindow', columns: 0x128, count: 0x12a, slots: 0xc8, scroll: 0x130, entry: skillEntry },
+    academy: { window: 'skillAcademyWindow', columns: 0x118, count: 0x11a, slots: 0xc8, scroll: 0x124, entry: skillEntry },
+    academyPlus: { window: 'skillAcademyWindow', columns: 0x13c, slots: 0x140, shown: 10, scroll: 0x128, entry: skillEntry },
   };
+  const ACADEMY_SELECT = { action: 0x98, actionSelf: 0x9c };
   const SHOP_SLOT = { record: 0xb0, action: 0xa0, actionSelf: 0xa4 };
   const SCROLL = { onChange: 0x80, onChangeSelf: 0x84 };
   // The amount box an item opens: its amount field (+0xbc) and the OK action (+0x30, object +0x34).
@@ -844,7 +853,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
   const shopOpen = (kind) => { const w = obj(SHOPS[kind].window); return !!(w && u8(w + CONTROL.visible)); };
   function shownEntries(kind, w) {
     const layout = SHOPS[kind], out = [];
-    for (let i = 0, n = Math.min(u8(w + layout.count), 64); i < n; i++) {
+    for (let i = 0, n = Math.min(layout.shown ?? u8(w + layout.count), 64); i < n; i++) {
       const widget = ptr(w + layout.slots + 4 * i), record = widget ? ptr(widget + SHOP_SLOT.record) : 0;
       if (record) out.push({ ...layout.entry(record), widget });
     }
@@ -856,26 +865,43 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
   }
   // Every entry of the shop, read by moving the grid through its rows as the scroll bar does, then back to the top.
   function shopEntries(kind) {
-    const w = need(shopOpen(kind) && obj(SHOPS[kind].window), `no NPC ${kind === 'skills' ? 'skill ' : ''}shop window is open`);
-    const key = kind === 'skills' ? 'vnum' : 'slot', entries = new Map();
+    const w = need(shopOpen(kind) && obj(SHOPS[kind].window), `no NPC ${kind === 'items' ? '' : 'skill '}shop window is open`);
+    const key = kind === 'items' ? 'slot' : 'vnum', entries = new Map();
     for (let row = 0; row < 256; row++) {
       scrollShop(kind, w, row);
       const shown = shownEntries(kind, w), before = entries.size;
       shown.forEach((e, i) => entries.has(e[key]) || entries.set(e[key], { ...e, index: row * Math.max(u8(w + SHOPS[kind].columns), 1) + i }));
-      if (entries.size === before || shown.length < u8(w + SHOPS[kind].count)) break;
+      if (entries.size === before || shown.length < (SHOPS[kind].shown ?? u8(w + SHOPS[kind].count))) break;
     }
     scrollShop(kind, w, 0);
     return { w, entries: [...entries.values()] };
   }
   // Scrolls the entry into view and runs its slot's click action, as the player does.
-  function clickEntry(kind, w, entry, matches) {
+  function clickEntry(kind, w, entry, matches, action = SHOP_SLOT) {
     scrollShop(kind, w, Math.floor(entry.index / Math.max(u8(w + SHOPS[kind].columns), 1)));
     const shown = need(shownEntries(kind, w).find(matches), 'the shop did not show the entry');
-    call(need(u32(shown.widget + SHOP_SLOT.action), 'the shop slot has no action'), u32(shown.widget + SHOP_SLOT.actionSelf), shown.widget);
+    call(need(u32(shown.widget + action.action), 'the shop slot has no action'), u32(shown.widget + action.actionSelf), shown.widget);
   }
   const listEntries = (kind) => shopEntries(kind).entries.map(({ widget, index, ...e }) => e);
+  // Selects a basic skill of the Skill Academy as a click on it does, which shows its plus skills.
+  function selectAcademySkill(w, basic) {
+    clickEntry('academy', w, basic, (e) => e.vnum === basic.vnum, ACADEMY_SELECT);
+    return shopEntries('academyPlus').entries;
+  }
+  // Every basic skill of the Skill Academy, then the plus skills of each, with the basic skill they upgrade.
+  function academyEntries() {
+    const { w, entries } = shopEntries('academy');
+    const plus = entries.flatMap((basic) => selectAcademySkill(w, basic).map((e) => ({ ...e, basic: basic.vnum })));
+    return { w, entries, plus };
+  }
+  function academy() {
+    if (!shopOpen('academy')) return { academyOpen: false, academy: [], academyPlus: [] };
+    const strip = ({ widget, index, ...e }) => e;
+    const { entries, plus } = academyEntries();
+    return { academyOpen: true, academy: entries.map(strip), academyPlus: plus.map(strip) };
+  }
   const shop = () => ({ open: shopOpen('items'), items: shopOpen('items') ? listEntries('items') : [],
-    skillsOpen: shopOpen('skills'), skills: shopOpen('skills') ? listEntries('skills') : [] });
+    skillsOpen: shopOpen('skills'), skills: shopOpen('skills') ? listEntries('skills') : [], ...academy() });
   // Opens the item's amount box and presses its OK, as the player does: the client fills in the shop and the slot and sends buy.
   function shopBuy({ slot, amount = 1 }) {
     if (!Number.isInteger(amount) || amount < 1) throw new Error('amount is a whole number from 1');
@@ -892,12 +918,26 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     return { slot, vnum: pick.vnum, name: pick.name, amount, dialogs: dialogs() };
   }
   // A click on a skill the character may learn asks to confirm; Yes sends buy with the skill.
+  // The Skill Academy's plus skills show only under their basic skill, which is selected first.
   function shopLearn({ vnum }) {
-    const { w, entries } = shopEntries('skills');
-    const pick = need(entries.find((e) => e.vnum === vnum),
-      `the skill shop has no skill ${vnum}; it has ${entries.map((e) => `${e.vnum} ${e.name}`).join(', ') || 'nothing'}`);
-    clickEntry('skills', w, pick, (e) => e.vnum === vnum);
-    return { vnum, name: pick.name, dialogs: dialogs() };
+    const missing = (names) => `the skill shop has no skill ${vnum}; it has ${names.map((e) => `${e.vnum} ${e.name}`).join(', ') || 'nothing'}`;
+    const matches = (e) => e.vnum === vnum;
+    let pick;
+    if (shopOpen('skills')) {
+      const { w, entries } = shopEntries('skills');
+      pick = need(entries.find(matches), missing(entries));
+      clickEntry('skills', w, pick, matches);
+    } else {
+      const { w, entries, plus } = academyEntries();
+      pick = entries.find(matches);
+      if (pick) clickEntry('academy', w, pick, matches);
+      else {
+        const upgrade = need(plus.find(matches), missing([...entries, ...plus]));
+        pick = need(selectAcademySkill(w, entries.find((e) => e.vnum === upgrade.basic)).find(matches), 'the plus skill did not show');
+        clickEntry('academyPlus', w, pick, matches);
+      }
+    }
+    return { vnum, name: pick.name, learnable: pick.learnable, dialogs: dialogs() };
   }
 
   // ---- requests ----
