@@ -228,6 +228,10 @@ frames per second, so typed text reaches it seconds after Playwright sends it. `
 `type_text` return once the game has read all of their input (and say how long that took when it was over a second), so
 a screenshot or state read right after them shows the result. `client_state` reports the frames shown per second as `fps`.
 
+The client starts in the language of `region` in the page URL (it passes `gf <region>` to the client): 0 English, 1
+German, 2 French, 3 Italian, 4 Polish, 5 Spanish, 6 Czech, 7 Turkish. `--prepare` already downloads every language's
+data, so `--params "PORT_SCREEN=1280x720&region=2"` gives a French client.
+
 `--log` appends every action (walk, select, answer_dialog, ...) with its arguments and result as one JSON line, so a run
 can be replayed or reviewed next to the packet log. Reads such as `client_state` and `screenshot` are left out.
 
