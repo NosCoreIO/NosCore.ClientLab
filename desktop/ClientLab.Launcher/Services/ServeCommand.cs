@@ -10,6 +10,8 @@ namespace NosCore.ClientLab.Launcher.Services;
 public sealed record ServeOptions
 {
     public const int DefaultPort = 8077;
+    /// <summary>Where a local NosCore stack serves its web API (configuration/api.yml).</summary>
+    public const string DefaultAuthUrl = "http://127.0.0.1:8080";
     public string? Game { get; init; }
     public string? Build { get; init; }
     public string? ClientExe { get; init; }
@@ -17,7 +19,7 @@ public sealed record ServeOptions
     public string Provider { get; init; } = "gameforge";
     public string? User { get; init; }
     public string? Password { get; init; }
-    public string AuthUrl { get; init; } = "https://127.0.0.1:7001";
+    public string AuthUrl { get; init; } = DefaultAuthUrl;
     public string? AuthCode { get; init; }
     public string RelayHost { get; init; } = "";
     public string Remap { get; init; } = "";
@@ -71,14 +73,18 @@ public sealed record ServeOptions
         }
         if ((remaps.Count > 0 || Value("--host") is not null) && provider != "noscore")
             throw new ArgumentException("--host and --remap redirect a private server's connections; use them with --provider noscore.");
+        var authUrl = Value("--auth-url") ?? DefaultAuthUrl;
+        if (!Uri.TryCreate(authUrl, UriKind.Absolute, out var authUri) || authUri.Scheme is not ("http" or "https"))
+            throw new ArgumentException($"--auth-url must be an http or https URL, got {authUrl}.");
         if (Value("--build") is not null && Value("--game") is null)
             throw new ArgumentException("--build needs --game: a dev build has no prepared game folder.");
         return new ServeOptions
         {
             Game = Value("--game"), Build = Value("--build"), ClientExe = Value("--client-exe"), Port = port, Provider = provider,
-            User = user, Password = password, AuthUrl = Value("--auth-url") ?? "https://127.0.0.1:7001",
+            User = user, Password = password, AuthUrl = authUrl,
             AuthCode = Value("--auth-code") ?? Env("CLIENTLAB_AUTH_CODE"),
-            RelayHost = Value("--host") ?? "", Remap = string.Join(',', remaps),
+            // The client's own login address is the official server's: a NosCore account plays where it signs in.
+            RelayHost = Value("--host") ?? (provider == "noscore" ? authUri.Host : ""), Remap = string.Join(',', remaps),
             InstallationId = Value("--gf-installation-id") ?? Env("TNT_INSTALLATION_ID"),
             IdentityFile = Value("--gf-identity-file") ?? Env("GF_IDENTITY_FILE"),
             UserAgent = Value("--gf-user-agent") ?? Env("GF_USER_AGENT"),
@@ -136,9 +142,27 @@ public sealed record ServeOptions
         if (AuthCode is { } fixedCode) code = _ => Task.FromResult(fixedCode);
         else if (User is { } user)
             // A fresh code per page load, like the NosCore launcher: codes are single-use.
-            code = _ => PrivateServerAuthentication.SignInAsync(AuthUrl, user, Password!);
+            code = async cancel =>
+            {
+                try { return await PrivateServerAuthentication.SignInAsync(AuthUrl, user, Password!); }
+                // An HTTP timeout is an OperationCanceledException too; only the host shutting down goes unreported.
+                catch (Exception error) when (!cancel.IsCancellationRequested)
+                {
+                    // The page only sees a failed login; the reason belongs on the console that started --serve.
+                    Console.Error.WriteLine($"clientlab --serve: signing in {user} at {AuthUrl} failed: {SignInFailure(error)}");
+                    throw;
+                }
+            };
         return new GameHostOptions(Port, code, UserAgent);
     }
+
+    private static string SignInFailure(Exception error) => error switch
+    {
+        HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError } =>
+            $"nothing answers there ({error.Message}). A local NosCore web API listens on {DefaultAuthUrl}; pass --auth-url if yours is elsewhere.",
+        TaskCanceledException => "the server did not answer within 15 seconds.",
+        _ => error.Message,
+    };
 }
 
 public static class ServeCommand

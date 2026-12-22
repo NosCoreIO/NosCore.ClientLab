@@ -22,6 +22,12 @@ internal static class ServeChecks
         Check(dev.Provider == "noscore" && dev.Port == 0 && dev.Remap == "4000=4100,1337=1338" && dev.RelayHost == "127.0.0.1" && dev.PacketLog,
             "--serve dev options were not parsed.");
         Check(ServeOptions.Parse(["--serve", "--auth-code", "abc"], none).Provider == "noscore", "A pre-issued code did not select the NosCore provider.");
+        var local = ServeOptions.Parse(["--serve", "--user", "admin", "--password", "pw"], none);
+        Check(local.AuthUrl == ServeOptions.DefaultAuthUrl && local.RelayHost == "127.0.0.1",
+            "A NosCore account did not default to the local web API and play on the host it signs in at.");
+        Check(ServeOptions.Parse(["--serve", "--user", "a", "--password", "b", "--auth-url", "http://10.0.0.5:8080"], none).RelayHost == "10.0.0.5",
+            "A NosCore account did not play on the host of its --auth-url.");
+        Check(defaults.RelayHost == "", "The Gameforge provider was redirected to a private server.");
         Check(ServeOptions.Parse(["--serve", "--auth-provider", "gameforge"], name => name == "TNT_INSTALLATION_ID" ? "id-from-env" : null).InstallationId == "id-from-env",
             "TNT_INSTALLATION_ID was ignored.");
         Rejects(["--serve", "--port", "70000"], "an out-of-range port");
@@ -32,6 +38,7 @@ internal static class ServeChecks
         Rejects(["--serve", "--remap", "4000=4001"], "a remap without the NosCore provider");
         Rejects(["--serve", "--build", "B"], "a dev build without its game folder");
         Rejects(["--serve", "--gmae", "G"], "a misspelt option");
+        Rejects(["--serve", "--user", "a", "--password", "b", "--auth-url", "127.0.0.1:8080"], "an auth URL without a scheme");
         Rejects(["--serve", "--game"], "an option without its value");
 
         var root = Path.Combine(Path.GetTempPath(), "ClientLab-serve-check-" + Guid.NewGuid().ToString("N"));

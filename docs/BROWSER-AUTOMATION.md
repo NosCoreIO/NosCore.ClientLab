@@ -26,10 +26,10 @@ Host/Sec-Fetch-Site/Origin checks, while other sites' requests are refused.
 | `--game <dir>` / `--build <dir>` | Game folder and browser build (`nostale.js`). Without `--game`, the prepared game in the data folder is used. `--build` defaults to `$NOSRECOMP_WORK/wasm/web`. |
 | `--client-exe <file>` | The exact executable the build was recompiled from, mounted as `NosCore.exe`. Defaults to the game folder's `NosCore.exe`, then `NostaleClientX.exe`. |
 | `--port <n>` | Loopback port, default 8077; 0 picks a free one. |
-| `--user <name> --password <pw>` | NosCore account: a fresh launch code is minted from `--auth-url` (default `https://127.0.0.1:7001`) on every page load. |
+| `--user <name> --password <pw>` | NosCore account: a fresh launch code is minted from `--auth-url` (default `http://127.0.0.1:8080`, where a local NosCore web API listens) on every page load. A failed sign-in is printed on the console with its reason. |
 | `--auth-code <code>` | A pre-issued code instead (or `CLIENTLAB_AUTH_CODE`). |
 | `--provider noscore\|gameforge` | Defaults to `noscore` with `--user`/`--auth-code`, otherwise `gameforge`: open the URL with `?login=gameforge` to sign in from the page. |
-| `--host <host>`, `--remap FROM=TO` | NosCore only: send every connection to this host, or a port elsewhere (repeatable). |
+| `--host <host>`, `--remap FROM=TO` | NosCore only: send every connection to this host, or a port elsewhere (repeatable). The host defaults to the `--auth-url` host, so the client never reaches the official login server it has built in. |
 | `--gf-installation-id`, `--gf-identity-file`, `--gf-user-agent` | Gameforge identity overrides (or `TNT_INSTALLATION_ID`, `GF_IDENTITY_FILE`, `GF_USER_AGENT`); otherwise the launcher's saved settings and the Windows registry. |
 | `--packet-log` | Write the packet log, as the launcher's packet logger does. |
 | `--open` | Also open the URL in the default browser. |
@@ -48,8 +48,7 @@ the reason otherwise. A second run with an unchanged client reuses the build and
 
 ```bash
 ClientLab --prepare --data-dir ~/clientlab-data [--game <existing install>] [--emcc <path to emcc>]
-ClientLab --serve --data-dir ~/clientlab-data --user <account> --password <password> --auth-url http://127.0.0.1:7001 \
-    --host 127.0.0.1 --port 8090
+ClientLab --serve --data-dir ~/clientlab-data --user <account> --password <password> --port 8090
 ```
 
 `--emcc` uses that Emscripten instead of letting the launcher fetch its own tools, which a machine behind a proxy may
@@ -62,7 +61,7 @@ dotnet desktop/ClientLab.Launcher/bin/Release/net10.0/ClientLab.dll --prepare --
     --emcc "$PWD/emsdk/upstream/emscripten/emcc"
 ```
 
-`--host 127.0.0.1` matters for a local NosCore: without it the client dials the address the login server hands out.
+With `--user`, the client plays on the `--auth-url` host (127.0.0.1 by default); `--host` sends it somewhere else.
 
 ## Browser launcher
 
