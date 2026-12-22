@@ -530,8 +530,8 @@ public sealed class GameHost : IAsyncDisposable
 
         private async Task ReapAsync(CancellationToken token)
         {
-            // A reloaded or closed page never sends /net/close; without this its sockets stay open and the
-            // server keeps the account logged in.
+            // A page that dies without a pagehide (a crashed tab) never sends /net/close; without this its sockets
+            // stay open and the server keeps the account logged in.
             while (!token.IsCancellationRequested)
             {
                 try { await Task.Delay(5000, token); } catch (OperationCanceledException) { return; }
