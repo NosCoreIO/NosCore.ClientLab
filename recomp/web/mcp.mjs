@@ -656,8 +656,10 @@ async function walk({ x, y, wait = true, timeout = 30, through_portal: throughPo
   // A portal's own cell can be marked blocked on the grid: the route then ends next to it and steps on last.
   const blocked = grid && grid.rows[y]?.[x] !== '.';
   if (blocked && !throughPortal) throw new Error(`[${x},${y}] is not walkable`);
-  const avoid = portalAvoid(known, from);
-  const path = blocked ? viaNeighbour(grid, from, { x, y }, avoid) : gridPath(grid, from, { x, y }, avoid);
+  // In a narrow passage a portal's neighbours can be the only way, so a route that passes next to one is the fallback.
+  const route = (avoid) => ({ avoid, path: blocked ? viaNeighbour(grid, from, { x, y }, avoid) : gridPath(grid, from, { x, y }, avoid) });
+  const wide = route(portalAvoid(known, from));
+  const { avoid, path } = wide.path ? wide : route(portalAvoid(known, from, 0));
   if (!path) throw new Error(`no walkable path from [${from.x},${from.y}] to [${x},${y}]${known.length ? ' that keeps off the portals' : ''}`);
   if (!path.length) return from;
   // The client picks its own route between waypoints, so near portals a leg is shortened until none of its routes
@@ -732,9 +734,9 @@ function clearOfPortals(grid, from, known) {
 }
 
 // Leaving an arrival portal is allowed: around the portal the character stands next to, only its own cell is avoided.
-function portalAvoid(known, from) {
+function portalAvoid(known, from, margin = 1) {
   const start = new Set(known.filter((p) => cells(p, from) <= 1));
-  return (cx, cy) => known.some((p) => cells(p, { x: cx, y: cy }) <= (start.has(p) ? 0 : 1));
+  return (cx, cy) => known.some((p) => cells(p, { x: cx, y: cy }) <= (start.has(p) ? 0 : margin));
 }
 
 const cells = (a, b) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
