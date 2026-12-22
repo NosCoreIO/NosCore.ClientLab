@@ -6,10 +6,13 @@
 //        node mcp.mjs --attach http://127.0.0.1:9222   (drive a running desktop app started with CLIENTLAB_DEVTOOLS_PORT=9222)
 //        --log actions.jsonl   appends every action (walk, answer_dialog, ...) with its arguments and result
 //        --guard guard.json    keeps the guard settings across restarts (default: next to --log)
+//        --http 9300           also takes steps over HTTP from scripts, keeping one browser across shell commands
+//        --steps '<json>' [--to http://127.0.0.1:9300]   runs steps (here, or in that running MCP) and prints each result
 // Register it with an MCP client, for example: claude mcp add clientlab -- node /path/to/recomp/web/mcp.mjs
 import { createRequire } from 'node:module';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import http from 'node:http';
 import { createInterface } from 'node:readline';
 
 const require = createRequire(import.meta.url);
@@ -923,6 +926,64 @@ const TOOLS = [
   { name: 'client_api', description: 'Addresses the client functions and globals resolved to in this build (0 = not found).', inputSchema: obj(), run: () => control({ op: 'api' }).then(json) },
 ];
 
+// One tool call, as both the MCP and the step runner make it: { invalid } for a call that never ran, else the MCP result.
+async function callTool(name, args) {
+  const tool = TOOLS.find((t) => t.name === name);
+  if (!tool) return { invalid: `unknown tool ${name}` };
+  const invalid = invalidArgs(tool.inputSchema, args);
+  if (invalid) return { invalid: `${tool.name}: ${invalid}` };
+  try {
+    if (tool.name !== 'guard' && tool.name !== 'client_close' && tool.name !== 'client_open') await guardTick();
+    if (!QUIET.has(tool.name)) actionSeq = await packetSeq();
+    const content = await tool.run(args);
+    logAction(tool.name, args, content);
+    return { content: [content].flat() };
+  } catch (e) {
+    logAction(tool.name, args, null, String(e?.message || e));
+    return { content: [json(String(e?.message || e))], isError: true };
+  }
+}
+
+// ---- steps for shell scripts: [tool, args] pairs (or { tool, args }), plus ['sleep', { ms }] ----
+// Each step prints one line; images are left out, so a screenshot a script needs is saved with `save`.
+// The steps stop at the first failure, so a script does not click on through a screen it never reached.
+function parseSteps(text) {
+  const steps = JSON.parse(text);
+  if (!Array.isArray(steps)) throw new Error('steps must be a JSON array');
+  return steps.map((step) => {
+    const [tool, args = {}] = Array.isArray(step) ? step : [step?.tool, step?.args];
+    if (typeof tool !== 'string') throw new Error(`a step needs a tool name: ${JSON.stringify(step)}`);
+    return [tool, args];
+  });
+}
+async function runSteps(steps, print) {
+  for (const [tool, args] of steps) {
+    const started = Date.now();
+    if (tool === 'sleep') {
+      if (!Number.isFinite(args.ms)) { print(`sleep: ms is required`); return false; }
+      await sleep(args.ms);
+      continue;
+    }
+    const called = await callTool(tool, args);
+    const text = called.invalid ?? called.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+    const failed = !!(called.invalid || called.isError);
+    print(`${failed ? 'FAILED ' : ''}${tool} ${JSON.stringify(args)} (${Date.now() - started} ms): ${text}`);
+    if (failed) return false;
+  }
+  return true;
+}
+const stepsArg = arg('--steps', '');
+const stepsText = stepsArg.startsWith('@') ? readFileSync(stepsArg.slice(1), 'utf8') : stepsArg;
+if (stepsText && arg('--to', '')) {
+  // A client of a running MCP's --http port: it keeps the browser, this process only prints.
+  const response = await fetch(new URL('/steps', arg('--to')), { method: 'POST', body: stepsText }).catch((e) => {
+    process.stderr.write(`no MCP answers at ${arg('--to')}: ${e.message}\n`);
+    process.exit(2);
+  });
+  process.stdout.write(await response.text());
+  process.exit(response.ok ? 0 : 1);
+}
+
 // ---- JSON-RPC over stdio, one message per line ----
 const send = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
 async function handle(m) {
@@ -937,21 +998,8 @@ async function handle(m) {
       case 'tools/list':
         return send({ id: m.id, result: { tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) } });
       case 'tools/call': {
-        const tool = TOOLS.find((t) => t.name === m.params?.name);
-        if (!tool) return send({ id: m.id, error: { code: -32602, message: `unknown tool ${m.params?.name}` } });
-        const args = m.params.arguments || {};
-        const invalid = invalidArgs(tool.inputSchema, args);
-        if (invalid) return send({ id: m.id, error: { code: -32602, message: `${tool.name}: ${invalid}` } });
-        try {
-          if (tool.name !== 'guard' && tool.name !== 'client_close' && tool.name !== 'client_open') await guardTick();
-          if (!QUIET.has(tool.name)) actionSeq = await packetSeq();
-          const content = await tool.run(args);
-          logAction(tool.name, args, content);
-          return send({ id: m.id, result: { content: [content].flat() } });
-        } catch (e) {
-          logAction(tool.name, args, null, String(e?.message || e));
-          return send({ id: m.id, result: { content: [json(String(e?.message || e))], isError: true } });
-        }
+        const called = await callTool(m.params?.name, m.params?.arguments || {});
+        return send({ id: m.id, ...(called.invalid ? { error: { code: -32602, message: called.invalid } } : { result: called }) });
       }
       default: return send({ id: m.id, error: { code: -32601, message: `unknown method ${m.method}` } });
     }
@@ -967,11 +1015,36 @@ setInterval(() => {
   idleTick = true;
   queue = queue.then(guardTick).catch(() => { }).finally(() => { idleTick = false; });
 }, 1000).unref();
+const enqueue = (work) => {
+  pending++;
+  const run = queue.then(work);
+  queue = run.catch(() => { }).finally(() => pending--);
+  return run;
+};
+const httpPort = arg('--http', '');
+if (httpPort) {
+  // Loopback only: these steps click, type and read the game's memory.
+  http.createServer(async (req, res) => {
+    if (req.method !== 'POST' || new URL(req.url, 'http://x').pathname !== '/steps') { res.writeHead(404).end('POST a JSON array of steps to /steps\n'); return; }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    let steps;
+    try { steps = parseSteps(body); } catch (e) { res.writeHead(400).end(`${e.message}\n`); return; }
+    const lines = [];
+    const ok = await enqueue(() => runSteps(steps, (line) => lines.push(line))).catch((e) => { lines.push(String(e?.message || e)); return false; });
+    res.writeHead(ok ? 200 : 422, { 'content-type': 'text/plain' }).end(`${lines.join('\n')}\n`);
+  }).listen(Number(httpPort), '127.0.0.1', () => process.stderr.write(`clientlab MCP takes steps at http://127.0.0.1:${httpPort}/steps\n`));
+}
+if (stepsText) {
+  let ok = false;
+  try { ok = await enqueue(() => runSteps(parseSteps(stepsText), (line) => process.stdout.write(`${line}\n`))); }
+  catch (e) { process.stderr.write(`${e.message}\n`); }
+  if (!httpPort) { await close(); process.exit(ok ? 0 : 1); }
+}
 createInterface({ input: process.stdin }).on('line', (line) => {
   if (!line.trim()) return;
   let m;
   try { m = JSON.parse(line); } catch { return send({ id: null, error: { code: -32700, message: 'parse error' } }); }
-  pending++;
-  queue = queue.then(() => handle(m)).catch(() => { }).finally(() => pending--);
-}).on('close', () => queue.then(close).then(() => process.exit(0)));
+  enqueue(() => handle(m)).catch(() => { });
+}).on('close', () => { if (!httpPort) queue.then(close).then(() => process.exit(0)); });
 process.on('SIGTERM', () => close().then(() => process.exit(0)));
