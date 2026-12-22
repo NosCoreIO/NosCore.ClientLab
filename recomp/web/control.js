@@ -888,6 +888,13 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
   const SCROLL = { onChange: 0x80, onChangeSelf: 0x84 };
   // The amount box an item opens: its amount field (+0xbc) and the OK action (+0x30, object +0x34).
   const AMOUNT_BOX = { edit: 0xbc, ok: 0x30, okSelf: 0x34 };
+  // The OK button runs the action and closes the box; the arrows beside the amount share one handler.
+  function pressBoxOk(box, edit) {
+    const clicks = [...controls(box)].filter((c) => c !== edit && u32(c + CONTROL.onClick) && u32(c + CONTROL.onClickSelf) === box);
+    const ok = need(clicks.find((c) => clicks.every((o) => o === c || u32(o + CONTROL.onClick) !== u32(c + CONTROL.onClick))),
+      'the amount box has no OK button');
+    call(u32(ok + CONTROL.onClick), box, ok);
+  }
   const shopOpen = (kind) => { const w = obj(SHOPS[kind].window); return !!(w && u8(w + CONTROL.visible)); };
   function shownEntries(kind, w) {
     const layout = SHOPS[kind], out = [];
@@ -951,7 +958,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     const edit = need(ptr(box + AMOUNT_BOX.edit), 'the amount box has no amount field');
     call(need(resolve().setEditText, 'edit field code not found in this build'), edit, wideText(String(amount)));
     // The amount box buys whatever the clicked slot shows when OK is pressed, so the list stays scrolled until then.
-    call(need(u32(box + AMOUNT_BOX.ok), 'the amount box has no OK action'), u32(box + AMOUNT_BOX.okSelf), box);
+    pressBoxOk(box, edit);
     scrollShop('items', w, 0);
     return { slot, vnum: pick.vnum, name: pick.name, amount, dialogs: dialogs() };
   }
