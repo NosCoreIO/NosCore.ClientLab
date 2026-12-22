@@ -204,8 +204,9 @@ node recomp/web/mcp.mjs --to http://127.0.0.1:9300 --steps '[["walk",{"x":80,"y"
 The HTTP port takes `POST /steps` with the same array and answers 200, or 422 when a step failed. Its steps and an MCP
 client's tool calls run one after another on the same page.
 
-`enter_world` picks the first server and channel and the character slot; the other tools then work on the character
-in the world. On another server's character select, pass `slot` (or start the MCP with `--slot x,y`) as the
+`enter_world` picks the first server and channel and the character slot, and returns once the map is on screen (the
+client is in the world about two seconds before it draws anything, so an earlier screenshot is black); the other tools
+then work on the character in the world. On another server's character select, pass `slot` (or start the MCP with `--slot x,y`) as the
 character's position on a screenshot. `screenshot` returns its size, and `click` and `slot` take that screenshot's
 pixel coordinates, whatever the window size. `screenshot` with `save` also writes the PNG to a file, and
 `before_after` puts two saved screenshots side by side under captions in one PNG, ready for a pull request.

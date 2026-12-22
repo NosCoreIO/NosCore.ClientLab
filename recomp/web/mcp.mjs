@@ -342,6 +342,25 @@ async function drag([x, y], [x2, y2], { button = 'left', steps = 10 } = {}) {
   }
 }
 
+// The client is in the world a few seconds before it draws the map: a screenshot taken then is black.
+async function waitDrawn(seconds) {
+  const o = await canvasOrigin();
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(250)) {
+    const jpeg = await page.screenshot({ type: 'jpeg', quality: 50, scale: 'css', clip: { x: o.x, y: o.y, width: o.width, height: o.height } });
+    const brightness = await page.evaluate(async (data) => {
+      const bitmap = await createImageBitmap(await (await fetch(`data:image/jpeg;base64,${data}`)).blob(), { resizeWidth: 64, resizeHeight: 40 });
+      const context = new OffscreenCanvas(64, 40).getContext('2d');
+      context.drawImage(bitmap, 0, 0);
+      const pixels = context.getImageData(0, 0, 64, 40).data;
+      let sum = 0;
+      for (let i = 0; i < pixels.length; i += 4) sum += pixels[i] + pixels[i + 1] + pixels[i + 2];
+      return sum / (pixels.length / 4) / 3;
+    }, jpeg.toString('base64'));
+    if (brightness > 8) return true;
+  }
+  return false;
+}
+
 function writePng(file, png) {
   const path = resolve(file);
   mkdirSync(dirname(path), { recursive: true });
@@ -405,7 +424,10 @@ async function enterWorld({ slot = defaults.slot } = {}) {
     await sleep(2000);
     await click(layout.start, { layout: true });
     const s = await waitState((st) => st.inWorld && st.character.hp > 0, 30);
-    if (s) return s.character;
+    if (s) {
+      await waitDrawn(20);
+      return s.character;
+    }
   }
   throw new Error('did not enter the world: if the slot was empty, pass slot as the character\'s [x,y] on a character-select screenshot (or start the MCP with --slot x,y)');
 }
