@@ -141,13 +141,14 @@
   let lines = [], pending = [], flushQueued = false;
   window.allLog = [];
   // The last cleartext packets for tools that wait on the server (PORT_PACKET_LOG=1); seq keeps counting past the cap.
-  const PACKET_LINES = 2000;
+  const PACKET_LINES = 50000;
   window.packetLog = { seq: 0, list: [] };
   // Monsters the server reported dead on this map, kept apart from the bounded log.
   window.deadEntities = {};
   function recordPacket(direction, raw) {
     window.packetLog.list.push({ seq: ++window.packetLog.seq, direction, raw });
-    if (window.packetLog.list.length > PACKET_LINES) window.packetLog.list.splice(0, window.packetLog.list.length - PACKET_LINES);
+    // Trimmed in batches: dropping the oldest line one at a time would move the whole array on every packet.
+    if (window.packetLog.list.length > PACKET_LINES + 1000) window.packetLog.list.splice(0, window.packetLog.list.length - PACKET_LINES);
     if (direction !== 'recv') return;
     const f = raw.split(' ');
     if (f[0] === 'at') window.deadEntities = {};
