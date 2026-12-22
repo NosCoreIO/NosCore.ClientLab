@@ -872,7 +872,6 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     scrollShop(kind, w, Math.floor(entry.index / Math.max(u8(w + SHOPS[kind].columns), 1)));
     const shown = need(shownEntries(kind, w).find(matches), 'the shop did not show the entry');
     call(need(u32(shown.widget + SHOP_SLOT.action), 'the shop slot has no action'), u32(shown.widget + SHOP_SLOT.actionSelf), shown.widget);
-    scrollShop(kind, w, 0);
   }
   const listEntries = (kind) => shopEntries(kind).entries.map(({ widget, index, ...e }) => e);
   const shop = () => ({ open: shopOpen('items'), items: shopOpen('items') ? listEntries('items') : [],
@@ -887,7 +886,9 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     const box = need(obj('amountBox'), 'the amount box did not open');
     const edit = need(ptr(box + AMOUNT_BOX.edit), 'the amount box has no amount field');
     call(need(resolve().setEditText, 'edit field code not found in this build'), edit, wideText(String(amount)));
+    // The amount box buys whatever the clicked slot shows when OK is pressed, so the list stays scrolled until then.
     call(need(u32(box + AMOUNT_BOX.ok), 'the amount box has no OK action'), u32(box + AMOUNT_BOX.okSelf), box);
+    scrollShop('items', w, 0);
     return { slot, vnum: pick.vnum, name: pick.name, amount, dialogs: dialogs() };
   }
   // A click on a skill the character may learn asks to confirm; Yes sends buy with the skill.
