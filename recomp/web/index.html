@@ -655,6 +655,8 @@
     Atomics.store(ring, 0, head + 1);
     Atomics.notify(ring, 0);
   }
+  // Input the game has not read yet: it takes one press or release per frame, so a slow frame rate leaves keys queued.
+  window.inputBacklog = () => ring ? Atomics.load(ring, 0) - Atomics.load(ring, 1) : 0;
   function pos(e) {
     const r = canvas.getBoundingClientRect();
     return [Math.round((e.clientX - r.left) * canvas.width / r.width), Math.round((e.clientY - r.top) * canvas.height / r.height)];

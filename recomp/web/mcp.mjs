@@ -308,6 +308,19 @@ async function canvasOrigin() {
   }, { ...CANVAS, resize: !attached });
 }
 
+// The game reads one press or release per frame, so at a low frame rate typed text and clicks queue up in the page.
+// The input tools return once the game has read all of it, so the next screenshot or state shows its effect.
+async function settleInput(seconds = 30) {
+  const started = Date.now();
+  while (Date.now() - started < seconds * 1000) {
+    const left = await page.evaluate(() => window.inputBacklog?.() ?? 0).catch(() => 0);
+    if (left <= 0) return Date.now() - started;
+    await sleep(50);
+  }
+  throw new Error(`the game had not read the input after ${seconds} s`);
+}
+const inputDone = (verb, waited) => json(waited > 1000 ? `${verb}; the game read it ${(waited / 1000).toFixed(1)} s later` : verb);
+
 // Held for about a frame each way: the client samples input once per frame. [x,y] are screenshot pixels; the login
 // layout positions pass layout: true and are in the 1680x1050 space.
 async function click([x, y], { button = 'left', double = false, layout: scaled = false } = {}) {
@@ -798,11 +811,16 @@ const TOOLS = [
   { name: 'enter_world', description: 'Pick the first server and channel and enter the world with a character slot. Returns the character.',
     inputSchema: obj({ slot: { type: 'array', items: { type: 'integer' }, description: 'The character\'s [x,y] on a character-select screenshot; defaults to --slot, else the first NosCore slot' } }),
     run: (a) => enterWorld(a).then(json) },
-  { name: 'client_state', description: 'Character (id, name, map, cell, level, HP/MP, sitting), current target, and the monsters, NPCs, players and ground items the client knows on this map.',
+  { name: 'client_state', description: 'Frames shown per second, the character (id, name, map, cell, level, HP/MP, sitting), current target, and the monsters, NPCs, players and ground items the client knows on this map.',
     inputSchema: obj({ radius: { type: 'integer', description: 'Only entities within this many cells of the character' },
       vnums: { type: 'array', items: { type: 'integer' }, description: 'Only these monster, NPC or item vnums' },
       kinds: { type: 'array', items: { type: 'string' }, description: 'Only these lists: monsters, npcs, players, items' } }),
-    run: (a) => worldState({ radius: a.radius, vnums: a.vnums, kinds: a.kinds }).then(json) },
+    run: async (a) => {
+      const s = await worldState({ radius: a.radius, vnums: a.vnums, kinds: a.kinds });
+      // Frames shown per second: input and animations run at this pace, so a low value explains a slow client.
+      const fps = await page.evaluate(() => window.gameStats?.fps).catch(() => undefined);
+      return json(fps === undefined ? s : { fps, ...s });
+    } },
   { name: 'skills', description: 'Learned skills with cast id, range, area, MP cost and whether each is off cooldown.', inputSchema: obj(), run: () => control({ op: 'skills' }).then(json) },
   { name: 'inventory', description: 'Inventory items (vnum, pocket, slot, amount, name).', inputSchema: obj(), run: () => control({ op: 'inventory' }).then(json) },
   { name: 'map_grid', description: 'The walkability grid of the current map: one row string per y, "." walkable, "#" blocked.', inputSchema: obj(), run: () => control({ op: 'grid' }).then(json) },
@@ -920,17 +938,17 @@ const TOOLS = [
     run: (a) => beforeAfter(a) },
   { name: 'click', description: 'Click the game screen at [x,y] in screenshot pixels, for windows and dialogues.',
     inputSchema: obj({ x: { type: 'integer' }, y: { type: 'integer' }, button: { type: 'string', enum: ['left', 'right'] }, double: { type: 'boolean' } }, ['x', 'y']),
-    run: (a) => click([a.x, a.y], a).then(() => json('clicked')) },
+    run: (a) => click([a.x, a.y], a).then(() => settleInput()).then((w) => inputDone('clicked', w)) },
   { name: 'drag', description: 'Drag with the mouse from [x,y] to [x2,y2] in screenshot pixels, the button held all the way, as for an item moved from the inventory onto a window, a slot or the floor.',
     inputSchema: obj({ x: { type: 'integer' }, y: { type: 'integer' }, x2: { type: 'integer' }, y2: { type: 'integer' },
       button: { type: 'string', enum: ['left', 'right'] }, steps: { type: 'integer', description: 'Moves between the two points (10 by default)' } }, ['x', 'y', 'x2', 'y2']),
-    run: (a) => drag([a.x, a.y], [a.x2, a.y2], a).then(() => json('dragged')) },
+    run: (a) => drag([a.x, a.y], [a.x2, a.y2], a).then(() => settleInput()).then((w) => inputDone('dragged', w)) },
   { name: 'press_key', description: 'Press a key (Playwright key name, e.g. i, Escape, Enter, F1), or a combination held together such as Shift+KeyQ for the partner skill bar.',
     inputSchema: obj({ key: { type: 'string' } }, ['key']),
-    run: async (a) => { await ensurePage(); await page.focus('#screen'); const keys = a.key.length > 1 ? a.key.split('+').filter(Boolean) : [a.key]; for (const k of keys) await page.keyboard.down(k); await sleep(120); for (const k of keys.reverse()) await page.keyboard.up(k); return json('pressed'); } },
+    run: async (a) => { await ensurePage(); await page.focus('#screen'); const keys = a.key.length > 1 ? a.key.split('+').filter(Boolean) : [a.key]; for (const k of keys) await page.keyboard.down(k); await sleep(120); for (const k of keys.reverse()) await page.keyboard.up(k); return inputDone('pressed', await settleInput()); } },
   { name: 'type_text', description: 'Type text into the focused game field (open the chat with Enter first).',
     inputSchema: obj({ text: { type: 'string' } }, ['text']),
-    run: async (a) => { await ensurePage(); await page.focus('#screen'); await page.keyboard.type(a.text, { delay: 100 }); return json('typed'); } },
+    run: async (a) => { await ensurePage(); await page.focus('#screen'); await page.keyboard.type(a.text, { delay: 100 }); return inputDone('typed', await settleInput()); } },
   { name: 'client_log', description: 'The last lines of the client log, then recent browser errors.', inputSchema: obj({ lines: { type: 'integer' } }),
     run: async (a) => {
       await ensurePage();
