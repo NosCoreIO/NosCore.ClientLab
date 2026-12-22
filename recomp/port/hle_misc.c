@@ -257,6 +257,69 @@ static uint32_t persona_addr, language_addr, branch_addr;
 static void s_one(CPU* c) { RET(1); }
 /* The client passes one 1024-byte buffer and reads it back as a C string; nothing else is on the stack for us. */
 enum { AUTH_TICKET_CAPACITY = 0x400 };
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+/* Asks the dev server for a fresh code; the worker may block, so a synchronous request is fine. */
+EM_JS(int, js_fresh_auth_code, (char* out, int cap), {
+    try {
+        const xhr = new XMLHttpRequest();
+        xhr.open('GET', '/auth-code', false);
+        xhr.send();
+        if (xhr.status !== 200 || !xhr.responseText) return 0;
+        const n = lengthBytesUTF8(xhr.responseText);
+        if (n >= cap) return 0;
+        stringToUTF8(xhr.responseText, out, cap);
+        return n;
+    } catch (e) {
+        return 0;
+    }
+});
+#else
+static int js_fresh_auth_code(char* out, int cap) { (void)out; (void)cap; return 0; }
+#endif
+/* The client asks for the ticket once at startup and keeps it in a string of its own, which it sends again on every
+   later login (Server Selection); codes are single use, so that second login would be refused. The first connection
+   after the ticket marks the login server, and each later connection to it swaps a fresh code of the same length
+   into every live copy of the client's string (a Delphi string: its length sits just before its text). */
+static char auth_ticket[AUTH_TICKET_CAPACITY];
+static uint32_t login_port;
+static char login_host[32];
+static uint32_t guest_memory_end(void) {
+#ifdef __EMSCRIPTEN__
+    return (uint32_t)(__builtin_wasm_memory_size(0) * 65536u);
+#else
+    return 0;
+#endif
+}
+static int auth_ticket_swap(const char* fresh, uint32_t n) {
+    int swapped = 0;
+    uint32_t end = guest_memory_end();
+    for (uint32_t p = GUEST_BASE + 8; end > n && p <= end - n; p++) {
+        const char* at = memchr(GPTR(p), auth_ticket[0], end - n - p + 1);
+        if (!at) break;
+        p = (uint32_t)(uintptr_t)at;
+        if (!memcmp(at, auth_ticket, n) && M32(p - 4) == n) { memcpy(GPTR(p), fresh, n); swapped++; }
+    }
+    return swapped;
+}
+static void auth_ticket_refresh(void) {
+    char fresh[AUTH_TICKET_CAPACITY];
+    int n = js_fresh_auth_code(fresh, AUTH_TICKET_CAPACITY);
+    uint32_t old = (uint32_t)strlen(auth_ticket);
+    if (n <= 0 || (uint32_t)n != old) {
+        port_log("no fresh auth code of the same length for this login; the client resends its first one");
+        return;
+    }
+    int swapped = auth_ticket_swap(fresh, old);
+    if (swapped) memcpy(auth_ticket, fresh, old);
+    port_log("fresh auth ticket for this login (%d copies of the client's string)", swapped);
+}
+static void auth_ticket_on_connect(const char* host, uint32_t port) {
+    /* A code from the page URL may belong to another account than the one the host signs in. */
+    if (!auth_ticket[0] || !getenv("_NC_AUTH_CODE_FROM_HOST")) return;
+    if (!login_port) { snprintf(login_host, sizeof login_host, "%s", host); login_port = port; return; }
+    if (port == login_port && !strcmp(host, login_host)) auth_ticket_refresh();
+}
 static void s_GetAuthSessionTicket(CPU* c) {
     const char* code = getenv("_NC_AUTH_CODE");
     uint32_t buf = ARG(0);
@@ -274,6 +337,7 @@ static void s_GetAuthSessionTicket(CPU* c) {
     port_log("auth ticket handed to the client (%u chars)", n);
     memcpy(GPTR(buf), code, n);
     M8(buf + n) = 0;
+    memcpy(auth_ticket, code, n + 1);
     RET(1);
 }
 static void s_GetPersonaName(CPU* c) { if (!persona_addr) persona_addr = guest_strdup(""); RET(persona_addr); }
@@ -381,6 +445,7 @@ static void ws_connect(CPU* c) {
     uint32_t sa = ARG(1), port = (M8(sa + 2) << 8) | M8(sa + 3);
     char host[32];
     snprintf(host, sizeof host, "%u.%u.%u.%u", M8(sa + 4), M8(sa + 5), M8(sa + 6), M8(sa + 7));
+    auth_ticket_on_connect(host, port);
 #ifdef __EMSCRIPTEN__
     if (k && port_is_web()) {
         k->remote = js_net_connect(host, (int)port);
