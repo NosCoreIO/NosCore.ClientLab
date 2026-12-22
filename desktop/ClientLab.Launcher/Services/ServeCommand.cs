@@ -142,10 +142,11 @@ public sealed record ServeOptions
         if (AuthCode is { } fixedCode) code = _ => Task.FromResult(fixedCode);
         else if (User is { } user)
             // A fresh code per page load, like the NosCore launcher: codes are single-use.
-            code = async _ =>
+            code = async cancel =>
             {
                 try { return await PrivateServerAuthentication.SignInAsync(AuthUrl, user, Password!); }
-                catch (Exception error) when (error is not OperationCanceledException)
+                // An HTTP timeout is an OperationCanceledException too; only the host shutting down goes unreported.
+                catch (Exception error) when (!cancel.IsCancellationRequested)
                 {
                     // The page only sees a failed login; the reason belongs on the console that started --serve.
                     Console.Error.WriteLine($"clientlab --serve: signing in {user} at {AuthUrl} failed: {SignInFailure(error)}");
