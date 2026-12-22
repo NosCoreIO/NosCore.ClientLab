@@ -897,7 +897,7 @@ const TOOLS = [
   { name: 'packets', description: 'The last packets the client sent and received (newest last), optionally filtered by header, direction and text.',
     inputSchema: obj({ header: { type: 'string' }, direction: { type: 'string', enum: ['send', 'recv'] }, contains: { type: 'string' },
       last: { type: 'integer', description: 'How many, default 30' } }),
-    run: async (a) => { await ensurePage(); return json((await packetsSince(0, a, a.last || 30)).list.map((p) => `${p.direction} ${p.raw}`)); } },
+    run: async (a) => { await ensurePage(); return json((await packetsSince(0, a, a.last > 0 ? a.last : 30)).list.map((p) => `${p.direction} ${p.raw}`)); } },
   { name: 'draw_item', description: 'Press Draw Item on the reward window (time-space score, raid box), as its button does: the client sends rsel and the server answers with repay. Closes a talk window first.',
     inputSchema: obj(), run: () => pressed({ op: 'draw_item' }).then(json) },
   { name: 'time_space_start', description: 'Press START on the time-space window a stone opens (rbr), as its button does; the client picks the request it sends (the result lists it). record presses the record-attempt button instead.',
