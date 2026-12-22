@@ -303,8 +303,8 @@
       pending.push(m.text);
       window.allLog.push(m.text);
       if (!flushQueued) { flushQueued = true; requestAnimationFrame(flushLog); }
-    } else if (m.type === 'login-refused') {
-      loginRefusal = m.code;
+    } else if (m.type === 'login-answer') {
+      loginRefusal = m.refused;
     } else if (m.type === 'exited') {
       window.gameExited = true;
       if (loginRefusal !== null) showLoginRefusal(loginRefusal);
