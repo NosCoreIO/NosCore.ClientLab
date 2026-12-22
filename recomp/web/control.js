@@ -108,6 +108,11 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     mateAttack: '53 56 8B F2 8B D8 8B C3 E8 ?? ?? ?? ?? 84 C0 74 ?? 83 BB ?? ?? ?? ?? 00 77 ?? 85 F6',
     // A mate's order to walk to a cell, which sends ptctl: (mate AI, cell as x | y << 16, mode, 1, 1).
     mateMove: '55 8B EC 83 C4 E4 53 56 57 8B F9 89 55 FC 8B D8 C6 45 FB 00',
+    // A floor click's order to the mates in control: (mate manager, cell as x | y << 16). Its list of those mates is
+    // at +0x2c of the record at +0x40.
+    mateClickMove: '53 56 57 83 C4 D8 89 54 24 04 89 04 24 8B 04 24 8B 40 40 8B 40 2C 83 78 08 00',
+    // A click on one of the player's own mates: (record at mate manager +0x40, mate entity). It puts that mate in control.
+    mateSelect: '53 56 8B DA 8B F0 85 DB 74 ?? 6A 00 8B C3 E8 ?? ?? ?? ?? 84 C0 74 ?? 53 33 C9 B2 01 8B C6 E8',
     // Drops a mate's current target before a new order.
     mateStop: 'C6 40 13 00 C7 40 14 FF FF FF FF 33 D2 88 50 11',
     // A click on a line of the NPC talk window: (window, line); sends the line's command with the NPC, then closes it.
@@ -191,6 +196,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       drawItem: scan(SIG.drawItem), talkOption: scan(SIG.talkOption),
       offerWindow: global(SIG.offerWindow), offerButton: scan(SIG.offerButton),
       mateAttack: scan(SIG.mateAttack), mateMove: scan(SIG.mateMove), mateStop: scan(SIG.mateStop),
+      mateClickMove: scan(SIG.mateClickMove), mateSelect: scan(SIG.mateSelect),
       game: (() => { const site = scan(SIG.game); return site ? ptr(u32(site + 7)) : 0; })(),
       newString: scan(SIG.newString),
       portals: global(SIG.portals),
@@ -486,8 +492,11 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     walk({ x, y }) {
       const mgr = player();
       call(resolve().preWalk, mgr);
-      call(resolve().walk, mgr, ((y & 0xffff) << 16) | (x & 0xffff), 0, [1]);
-      return { mates: mateList().length ? moveMates(x, y) : [] };
+      const cell = ((y & 0xffff) << 16) | (x & 0xffff);
+      call(resolve().walk, mgr, cell, 0, [1]);
+      const ordered = matesInControl();
+      if (ordered.length) call(need(resolve().mateClickMove, 'mate click order not found'), need(obj('mateManager'), 'no mate manager'), cell >>> 0);
+      return { mates: ordered.map(({ ai, e }) => ({ id: i32(e + ENT.id), stance: u8(ai + MATE.stance) })) };
     },
     select({ id, kind }) { selectEntity(need(entity(id, kind), `no ${kind ?? 'entity'} ${id} on this map`)); },
     // What a click on a monster, NPC or player does: select it, walk up to it, then attack or talk with the armed skill.
@@ -544,6 +553,8 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     },
     // What a floor click orders the mates in control: the mate walks to the cell.
     pet_move({ x, y, pet }) { return moveMates(x, y, pet); },
+    // What a click on one of the player's own mates does: that mate comes in control, so floor clicks move it.
+    pet_select({ pet }) { selectMate(pet); return mates(); },
     // The reward window's Draw Item button: a talk window left open would swallow the click, so it is closed first.
     draw_item() {
       const w = need(obj('rewardWindow'), 'no reward window');
@@ -569,18 +580,34 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     }
     return out;
   }
+  // The mates a click orders: those the player clicked on, not every mate the client drives.
+  const MATE_CONTROL = { record: 0x40, list: 0x2c };
+  function matesInControl() {
+    const mgr = obj('mateManager'), rec = mgr ? ptr(mgr + MATE_CONTROL.record) : 0, l = rec ? ptr(rec + MATE_CONTROL.list) : 0;
+    const ais = new Set();
+    for (let i = 0, n = l ? listCount(l) : 0; i < n; i++) ais.add(listItem(l, i));
+    return mateList().filter(({ ai }) => ais.has(ai));
+  }
   function mates() {
-    return mateList().map(({ ai, e }) => ({ ...entityInfo(e), order: u8(ai + MATE.order), stance: u8(ai + MATE.stance) }));
+    const controlled = new Set(matesInControl().map(({ ai }) => ai));
+    return mateList().map(({ ai, e }) => ({ ...entityInfo(e), order: u8(ai + MATE.order), stance: u8(ai + MATE.stance), inControl: controlled.has(ai) }));
   }
   const moveMates = (x, y, pet) => orderMates(pet, 'move', (ai) => {
     call(resolve().mateStop, ai);
     call(resolve().mateMove, ai, ((y & 0xffff) << 16 | (x & 0xffff)) >>> 0, 0, [1, 1]);
     return { ordered: true };
   });
-  // Runs the order on each chosen mate a click would order, and reports the ones it would skip.
+  function selectMate(pet) {
+    const m = need(mateList().find(({ e }) => i32(e + ENT.id) === pet), `no mate ${pet} is out`);
+    const rec = need(ptr(need(obj('mateManager'), 'no mate manager') + MATE_CONTROL.record), 'no mate control record');
+    call(need(resolve().mateSelect, 'mate click not found'), rec, m.e);
+  }
+  // Runs the order on each chosen mate a click would order, and reports the ones it would skip. A chosen mate is
+  // clicked on first, as the player does before giving it an order.
   function orderMates(pet, kind, order) {
-    const all = mateList();
-    if (!all.length) throw new Error('no mate is out');
+    if (pet) selectMate(pet);
+    const all = matesInControl();
+    if (!all.length) throw new Error('no mate is in control: click one with pet_select first');
     const chosen = pet ? all.filter(({ e }) => i32(e + ENT.id) === pet) : all;
     if (!chosen.length) throw new Error(`no mate ${pet} is out`);
     return chosen.map(({ ai, e }) => {

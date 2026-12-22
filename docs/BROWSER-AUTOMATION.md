@@ -156,7 +156,7 @@ a fixed address. `{op: 'api'}` lists what this build resolved (0 = not found).
 |---|---|
 | `{op:'state', radius, vnums, kinds}` | Character (id, name, map, cell, level, HP/MP, sitting), target, monsters, NPCs, players, ground items, nearest first with their `distance`; the optional filters keep entities within `radius` cells, with those `vnums`, or only some lists |
 | `{op:'skills'}`, `{op:'inventory'}`, `{op:'grid'}` | Learned skills, inventory, the map's walkability grid |
-| `{op:'walk', x, y}` | A floor click on that cell |
+| `{op:'walk', x, y}` | A floor click on that cell: the character walks there and the mates in control are ordered along |
 | `{op:'select', id, kind}` | Selects the entity as the target; `kind` (`monster`, `npc`, `player`) picks the list when a monster and an NPC share the id |
 | `{op:'interact', id, kind}` | A click on the entity: select it, walk up, then attack with the armed skill or talk |
 | `{op:'skill', castId, target, onSelf}` | Selects the target, arms the skill from the skill bar and uses it; with `onSelf`, arms it and acts on the character itself, as a click on yourself does (a heal); refused while sitting, on cooldown or out of range |
@@ -173,9 +173,10 @@ a fixed address. `{op: 'api'}` lists what this build resolved (0 = not found).
 | `{op:'shop'}` | The open item shop, Academy training tab (skill shop) or Academy class skills tab (Skill Academy): which one, and every entry with its slot, vnum and name (and for a skill whether the client lets the character learn it), read through every row of the scroll bar; the Skill Academy's plus skills are read by selecting each basic skill, and list the basic skill they upgrade |
 | `{op:'shop_buy', slot, amount}` | A click on the item shop slot, then the amount typed into the box it opens and its OK pressed; the client sends `buy` |
 | `{op:'shop_learn', vnum}` | A click on the Academy skill (training or class skill; a plus skill after a click on its basic skill), which opens the client's learn confirmation; answer it with `answer` and the client plays its learning bar before sending `buy` |
-| `{op:'mates'}` | The mates the client drives: entity info plus their current order and stance |
-| `{op:'pet_attack', target, pet}` | A click on a monster with the mates in control: each mate (or only `pet`) attacks it until it dies or gets a new order |
-| `{op:'pet_move', x, y, pet}` | A floor click with the mates in control: each mate (or only `pet`) walks to the cell |
+| `{op:'mates'}` | The mates the client drives: entity info plus their current order, stance and whether they are in control |
+| `{op:'pet_select', pet}` | A click on one of the player's own mates, which puts it in control |
+| `{op:'pet_attack', target, pet}` | A click on a monster with the mates in control: each mate (or only `pet`, clicked on first) attacks it until it dies or gets a new order |
+| `{op:'pet_move', x, y, pet}` | A floor click with the mates in control: each mate (or only `pet`, clicked on first) walks to the cell |
 | `{op:'read', address, length}`, `{op:'scan', signature}`, `{op:'call', address, eax, edx, ecx, stack}` | For finding new structures and functions |
 
 `recomp/web/mcp.mjs` wraps these, plus screenshots, clicks and keys for the windows that have no call yet, as an MCP
@@ -267,6 +268,10 @@ pet can attack it.
 the mate, sends `ptctl` for its steps and `suctl` for each hit at the mate's attack speed. A mate whose HP is at 10 %
 or less, or that is busy with a stance those clicks leave alone, is skipped and reported. Without an order, the
 client sends a mate after a monster only in the defending stance, when that monster hits the character.
+
+The mates in control are the client's own list, not every mate it drives. Outside a Miniland the client puts the team in
+it as their `in` arrives; inside one it adds none, so Miniland residents and the team stay put until the player clicks
+on a mate (`pet_select`).
 
 The client gives up on a long detour without moving. When a `walk` stalls, the MCP finds a path on the map grid and
 walks it in short legs; if that fails too, `walk` returns an error with where the character stopped. The guard's
