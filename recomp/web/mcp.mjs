@@ -548,7 +548,8 @@ async function rest({ timeout = 5 } = {}) {
 }
 
 // A skill still cooling down (often from the auto-attack interact starts) is waited for, up to wait seconds.
-async function useSkill({ cast_id: castId, target = 0, wait = 5 }) {
+async function useSkill({ cast_id: castId, target = 0, wait = 5, self: onSelf = false }) {
+  if (onSelf && target) throw new Error('give a target or self, not both');
   for (const end = Date.now() + wait * 1000; ; await sleep(200)) {
     const skill = (await control({ op: 'skills' })).find((k) => k.castId === castId);
     if (!skill || skill.ready || Date.now() >= end) break;
@@ -564,7 +565,7 @@ async function useSkill({ cast_id: castId, target = 0, wait = 5 }) {
     }
   }
   const seq = await packetSeq();
-  await control({ op: 'skill', castId, target });
+  await control({ op: 'skill', castId, target, onSelf });
   // With the packet log on, the cast counts only once the client has sent it. A hit can delay or cancel the cast, so
   // it is tried once more while the skill is still off cooldown.
   // Only a u_s/u_as for this cast id counts: the client can walk up and swing the basic attack (cast id 0) instead.
@@ -578,9 +579,9 @@ async function useSkill({ cast_id: castId, target = 0, wait = 5 }) {
         other ??= list.find((p) => /^(\d+ )?u_(s|as) /.test(p.raw))?.raw.replace(/^\d+ /, '');
       }
       if (attempt || !(await control({ op: 'skills' })).find((k) => k.castId === castId)?.ready) break;
-      await control({ op: 'skill', castId, target });
+      await control({ op: 'skill', castId, target, onSelf });
     }
-    throw new Error(`the client sent no u_s for skill ${castId}${target ? ` on ${target}` : ''}${other ? ` (it sent ${other} instead)` : ''}`);
+    throw new Error(`the client sent no u_s for skill ${castId}${target ? ` on ${target}` : onSelf ? ' on the character' : ''}${other ? ` (it sent ${other} instead)` : ''}`);
   }
   return 'cast';
 }
@@ -831,8 +832,8 @@ const TOOLS = [
   { name: 'select', description: 'Select a monster, NPC or player as the target, like clicking it once.', inputSchema: obj({ id, kind }, ['id']), run: (a) => control({ op: 'select', id: a.id, kind: a.kind }).then(json) },
   { name: 'interact', description: 'Act on an entity like clicking it: walk up to it, then attack a monster with the armed skill or talk to an NPC. Waits until the character has stopped walking unless wait is false.',
     inputSchema: obj({ id, kind, wait: { type: 'boolean' }, timeout: { type: 'number', description: 'Seconds' } }, ['id']), run: (a) => interact(a).then(json) },
-  { name: 'use_skill', description: 'Arm a skill by cast id (0 is the basic attack) and use it on a target, like the skill bar.',
-    inputSchema: obj({ cast_id: { type: 'integer' }, target: id, wait: { type: 'number', description: 'Seconds to wait for the skill to come off cooldown, default 5' } }, ['cast_id']),
+  { name: 'use_skill', description: 'Arm a skill by cast id (0 is the basic attack) and use it on a target or with self on your own character, like the skill bar.',
+    inputSchema: obj({ cast_id: { type: 'integer' }, target: id, self: { type: 'boolean', description: 'Cast at your own character (a heal or buff that takes a target), as a click on yourself with the skill armed' }, wait: { type: 'number', description: 'Seconds to wait for the skill to come off cooldown, default 5' } }, ['cast_id']),
     run: (a) => useSkill(a).then(json) },
   { name: 'pick_up', description: 'Pick up a ground item by id: walks to it and waits until it has left the ground.',
     inputSchema: obj({ id, timeout: { type: 'number', description: 'Seconds' } }, ['id']), run: (a) => pickUp(a).then(json) },
