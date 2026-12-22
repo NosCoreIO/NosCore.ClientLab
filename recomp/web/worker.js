@@ -280,6 +280,8 @@ self.Module = {
       xhr.open('GET', '/auth-code', false);
       xhr.send();
       if (xhr.status === 200) code = xhr.responseText;
+      // Only a code the host minted may be refreshed from the host on a later login.
+      if (code) Module.ENV._NC_AUTH_CODE_FROM_HOST = '1';
       postMessage({ type: 'log', text: code ? 'auth code from dev server' : `no auth code (${xhr.status} ${xhr.responseText})` });
     }
     if (code) Module.ENV._NC_AUTH_CODE = code;

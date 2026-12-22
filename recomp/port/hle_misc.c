@@ -315,7 +315,8 @@ static void auth_ticket_refresh(void) {
     port_log("fresh auth ticket for this login (%d copies of the client's string)", swapped);
 }
 static void auth_ticket_on_connect(const char* host, uint32_t port) {
-    if (!auth_ticket[0]) return;
+    /* A code from the page URL may belong to another account than the one the host signs in. */
+    if (!auth_ticket[0] || !getenv("_NC_AUTH_CODE_FROM_HOST")) return;
     if (!login_port) { snprintf(login_host, sizeof login_host, "%s", host); login_port = port; return; }
     if (port == login_port && !strcmp(host, login_host)) auth_ticket_refresh();
 }
