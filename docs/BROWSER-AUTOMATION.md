@@ -159,7 +159,7 @@ a fixed address. `{op: 'api'}` lists what this build resolved (0 = not found).
 | `{op:'walk', x, y}` | A floor click on that cell |
 | `{op:'select', id, kind}` | Selects the entity as the target; `kind` (`monster`, `npc`, `player`) picks the list when a monster and an NPC share the id |
 | `{op:'interact', id, kind}` | A click on the entity: select it, walk up, then attack with the armed skill or talk |
-| `{op:'skill', castId, target}` | Selects the target, arms the skill from the skill bar and uses it; refused while sitting, on cooldown or out of range |
+| `{op:'skill', castId, target, onSelf}` | Selects the target, arms the skill from the skill bar and uses it; with `onSelf`, arms it and acts on the character itself, as a click on yourself does (a heal); refused while sitting, on cooldown or out of range |
 | `{op:'pickup', id}`, `{op:'collect', id}`, `{op:'rest'}` | Picks up, collects from a map object, sits or stands |
 | `{op:'use_item', vnum}` or `{op:'use_item', pocket, slot}` | A double click on the inventory item |
 | `{op:'dialogs'}` | Open yes/no boxes (revive, teleport offers, confirmations): their text and what Yes and No answer |

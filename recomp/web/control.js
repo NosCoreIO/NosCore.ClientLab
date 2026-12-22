@@ -494,9 +494,18 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       if (u8(e + ENT.kind) !== 3) selectEntity(e);
       call(resolve().interact, player(), e);
     },
-    skill({ castId, target }) {
+    // onSelf casts at the character itself, as arming the skill and then clicking yourself does; the client cannot
+    // select its own character, so this goes through the click alone.
+    skill({ castId, target, onSelf }) {
       const s = need(skillDef(castId), `skill ${castId} not learned`);
       const ui = need(obj('skillUi'), 'no skill bar');
+      if (onSelf) {
+        if (!s.ready) throw new Error(`skill ${castId} is on cooldown`);
+        standing();
+        call(resolve().armSkill, ui, s.def, 1);
+        call(resolve().interact, player(), need(ptr(player() + MGR.entity), 'not in the world'));
+        return;
+      }
       const e = target ? need(entity(target), `no entity ${target} on this map`) : 0;
       const def = s.def, ground = u8(def + SKILL.target) === 3, range = u8(def + SKILL.range);
       standing();
