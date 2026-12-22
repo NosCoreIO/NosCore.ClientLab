@@ -61,7 +61,7 @@ dotnet desktop/ClientLab.Launcher/bin/Release/net10.0/ClientLab.dll --prepare --
     --emcc "$PWD/emsdk/upstream/emscripten/emcc"
 ```
 
-`--host 127.0.0.1` matters for a local NosCore: without it the client dials the address the login server hands out.
+With `--user`, the client plays on the `--auth-url` host (127.0.0.1 by default); `--host` sends it somewhere else.
 
 ## Browser launcher
 
