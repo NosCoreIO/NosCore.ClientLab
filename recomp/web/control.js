@@ -380,7 +380,9 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
   }
 
   // ---- yes/no boxes ----
-  const DIALOG = { visible: 0x18, code: 0xf0, text: 0xc8, yes: 0x104, no: 0x108 };
+  // hasNo is set by dlg and left 0 by qnai, whose No only closes the box: the pool reuses boxes, so its no field still
+  // holds the last dlg's command.
+  const DIALOG = { visible: 0x18, hasNo: 0x60, code: 0xf0, text: 0xc8, yes: 0x104, no: 0x108 };
   const delphiString = (p) => (p ? str(p, Math.min(Math.max(i32(p - 4), 0), 1024)) : '');
   // A WideString: UTF-16, its byte length in front.
   const wideString = (p) => {
@@ -404,7 +406,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
       const box = ptr(boxes + i * 4);
       if (!box || !u8(box + DIALOG.visible) || !u32(box + DIALOG.code)) continue;
       out.push({ index: i, text: delphiString(ptr(box + DIALOG.text)),
-        yes: wideString(ptr(box + DIALOG.yes)), no: wideString(ptr(box + DIALOG.no)) });
+        yes: wideString(ptr(box + DIALOG.yes)), no: u32(box + DIALOG.hasNo) ? wideString(ptr(box + DIALOG.no)) : '' });
     }
     return out;
   }
