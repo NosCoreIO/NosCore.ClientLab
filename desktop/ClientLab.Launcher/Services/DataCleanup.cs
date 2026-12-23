@@ -21,7 +21,6 @@ public static class DataCleanup
             DiskCleanup.EmptyTrash(dataDirectory);
             foreach (var folder in UnusedSources(dataDirectory, sourceRoot)) Remove(folder);
             foreach (var path in UnusedTools(dataDirectory)) Remove(path);
-            freed += PacketCapture.Prune(Path.Combine(dataDirectory, "packet-logs"));
             DiskCleanup.EmptyTrash(dataDirectory);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { log("Cleanup stopped early: " + error.Message); }

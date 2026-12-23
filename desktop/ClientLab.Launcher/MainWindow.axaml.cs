@@ -60,6 +60,7 @@ public partial class MainWindow : Window
             }
             if (shuttingDown) return;
             shuttingDown = true;
+            SingleInstance.Current?.Closing();
             timer.Stop();
             try
             {

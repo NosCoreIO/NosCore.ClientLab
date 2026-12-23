@@ -75,8 +75,7 @@ internal static class BuildWorkspaceChecks
             var logs = Path.Combine(data, "packet-logs"); Directory.CreateDirectory(logs);
             for (var index = 0; index < 14; index++)
             {
-                var log = Path.Combine(logs, $"packets-{index:00}.jsonl"); File.WriteAllText(log, "{}");
-                File.SetLastWriteTimeUtc(log, DateTime.UtcNow.AddMinutes(index - 100));
+                File.WriteAllText(Path.Combine(logs, $"packets-{index:00}.jsonl"), "{}");
             }
             Directory.CreateDirectory(Path.Combine(data, DiskCleanup.TrashFolder, "left-over"));
             var lines = new List<string>();
@@ -87,17 +86,15 @@ internal static class BuildWorkspaceChecks
             Check(!Directory.Exists(Path.Combine(tools, "java")) && !File.Exists(Path.Combine(tools, "java.zip")) && !File.Exists(Path.Combine(tools, "python-download.tar.gz")),
                 "Java or an installed archive was kept.");
             Check(File.Exists(Path.Combine(tools, "emsdk.zip")), "The compiler archive was removed before its unpacking was known complete.");
-            var kept = Directory.GetFiles(logs).Select(Path.GetFileName).Order().ToArray();
-            Check(kept.Length == PacketCapture.KeptLogs && kept[0] == "packets-04.jsonl", "Packet logs were not rotated to the newest ones.");
+            Check(Directory.GetFiles(logs).Length == 14, "The player's packet logs were removed.");
             Check(!Directory.Exists(Path.Combine(data, DiskCleanup.TrashFolder)), "The trash was not emptied.");
             Check(lines.Any(line => line.StartsWith("Freed", StringComparison.Ordinal)), "The freed space was not reported.");
             File.WriteAllText(Path.Combine(data, "settings.json"), $$"""{"java":{{System.Text.Json.JsonSerializer.Serialize(Path.Combine(tools, "java", "bin", "java.exe"))}}}""");
             Directory.CreateDirectory(Path.Combine(tools, "java", "bin"));
             Check(!DataCleanup.UnusedTools(data).Any(path => path.StartsWith(Path.Combine(tools, "java"), StringComparison.Ordinal)), "A configured Java was removed.");
-            Check(PacketCapture.Prune(logs, files: 10, bytes: 1) > 0 && Directory.GetFiles(logs).Length == 1, "The packet log size cap did not keep only the newest log.");
         }
         finally { Directory.Delete(data, recursive: true); }
-        Console.WriteLine("PASS: cleanup removes unused sources, Java, installed archives, old packet logs and trash, and keeps whatever a process holds.");
+        Console.WriteLine("PASS: cleanup removes unused sources, Java, installed archives and trash, and keeps packet logs and whatever a process holds.");
     }
 
     /// <summary>The compiler scripts count as installed only once unpacked completely; an interrupted unpack is redone
@@ -144,8 +141,13 @@ internal static class BuildWorkspaceChecks
                 using var separate = SingleInstance.Acquire(other, messages.Add);
                 Check(separate is not null, "A launcher with its own data folder was refused.");
             }
-            using var after = SingleInstance.Acquire(data, messages.Add);
-            Check(after is not null, "A launcher could not start after the previous one closed.");
+            using (var after = SingleInstance.Acquire(data, messages.Add) ?? throw new Exception("A launcher could not start after the previous one closed."))
+            {
+                after.Closing();
+                _ = Task.Run(async () => { await Task.Delay(500); after.Dispose(); });
+                using var reopened = SingleInstance.Acquire(data, messages.Add);
+                Check(reopened is not null && messages.Count == 0, "A start while the previous launcher was closing was lost.");
+            }
         }
         finally { Directory.Delete(data, recursive: true); }
         Console.WriteLine("PASS: one launcher per data folder; a second start brings the first forward.");

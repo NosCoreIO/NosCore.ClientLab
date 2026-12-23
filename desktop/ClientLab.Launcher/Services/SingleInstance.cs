@@ -14,6 +14,7 @@ public sealed class SingleInstance : IDisposable
     private readonly FileStream held;
     private readonly string pipe;
     private readonly CancellationTokenSource stopped = new();
+    private readonly Task listening;
     /// <summary>Raised on a background thread when another start asked this launcher to come forward.</summary>
     public event Action? Activated;
     public static SingleInstance? Current { get; private set; }
@@ -21,7 +22,7 @@ public sealed class SingleInstance : IDisposable
     private SingleInstance(FileStream held, string pipe)
     {
         this.held = held; this.pipe = pipe;
-        _ = Task.Run(ListenAsync);
+        listening = Task.Run(ListenAsync);
     }
 
     /// <summary>This process's claim on <paramref name="dataDirectory"/>, or null when a launcher already runs there
@@ -29,15 +30,33 @@ public sealed class SingleInstance : IDisposable
     public static SingleInstance? Acquire(string dataDirectory, Action<string>? alreadyRunning = null)
     {
         var name = PipeName(dataDirectory);
+        if (TryHold(dataDirectory, name) is { } instance) return instance;
+        // A launcher that is closing no longer answers (Closing): this start waits for it to finish and takes over.
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            if (Signal(name)) return null;
+            if (TryHold(dataDirectory, name) is { } next) return next;
+        }
+        (alreadyRunning ?? ShowMessage)("ClientLab is already running.");
+        return null;
+    }
+
+    private static SingleInstance? TryHold(string dataDirectory, string name)
+    {
         try
         {
             var instance = new SingleInstance(new FileStream(Path.Combine(dataDirectory, "launcher.instance"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None), name);
             Current ??= instance;
             return instance;
         }
-        catch (IOException) { }
-        if (!Signal(name)) (alreadyRunning ?? ShowMessage)("ClientLab is already running.");
-        return null;
+        catch (IOException) { return null; }
+    }
+
+    /// <summary>Stops answering other starts while this launcher shuts down; it keeps the data folder until it exits.</summary>
+    public void Closing()
+    {
+        stopped.Cancel();
+        listening.Wait(TimeSpan.FromSeconds(1)); // The pipe accepts connections until it is closed.
     }
 
     private static string PipeName(string dataDirectory)
