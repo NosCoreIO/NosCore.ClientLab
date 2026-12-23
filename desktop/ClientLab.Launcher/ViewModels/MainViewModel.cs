@@ -84,7 +84,7 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private string javaPath = "";
     [ObservableProperty] private string emccPath = "";
     [ObservableProperty] private bool useGameforge = true;
-    [ObservableProperty] private bool useOfficialSession = true;
+    [ObservableProperty] private bool useOfficialSession;
     [ObservableProperty] private bool gameMusic = true;
     [ObservableProperty] private bool gameSoundEffects = true;
     [ObservableProperty] private bool gameSpatialSound = true;
@@ -313,7 +313,7 @@ public partial class MainViewModel : ObservableObject
                 IdentityFile = settings["identity_file"]!.GetValue<string>();
                 InstallationId = settings["installation_id"]!.GetValue<string>();
                 UseGameforge = settings["provider"]!.GetValue<string>() == "gameforge";
-                UseOfficialSession = settings["use_official_session"]?.GetValue<string>() != "false";
+                UseOfficialSession = settings["use_official_session"]?.GetValue<string>() == "true";
                 PrivateAuthUrl = settings["private_auth_url"]!.GetValue<string>();
                 PrivateServerHost = settings["private_server_host"]!.GetValue<string>();
                 PrivatePortRemap = settings["private_port_remap"]!.GetValue<string>();
@@ -536,6 +536,8 @@ public partial class MainViewModel : ObservableObject
     partial void OnPrivateServerHostChanged(string value) => SettingChanged();
     partial void OnPrivatePortRemapChanged(string value) => SettingChanged();
     partial void OnPacketLoggerChanged(bool value) => SettingChanged();
+    partial void OnUseOfficialSessionChanged(bool value) => SettingChanged();
+    public bool OfficialSessionAvailable => OperatingSystem.IsWindows();
     partial void OnPacketPluginChanged(string value) => SettingChanged();
 
     [RelayCommand]
