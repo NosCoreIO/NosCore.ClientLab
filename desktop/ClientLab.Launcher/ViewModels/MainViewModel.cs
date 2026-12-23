@@ -199,7 +199,9 @@ public partial class MainViewModel : ObservableObject
             try { await LoadGameOptionsAsync(); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             { Notice = "Game preferences could not be loaded: " + error.Message; }
-            UseGameforge = Coordinator.Snapshot()["settings"]!["provider"]!.GetValue<string>() == "gameforge";
+            var settings = Coordinator.Snapshot()["settings"]!;
+            UseGameforge = settings["provider"]!.GetValue<string>() == "gameforge";
+            UseOfficialSession = settings["use_official_session"]?.GetValue<string>() == "true";
             await LoadSavedSignInAsync();
             Initialized = true;
             Coordinator.Start("startup");
@@ -313,7 +315,6 @@ public partial class MainViewModel : ObservableObject
                 IdentityFile = settings["identity_file"]!.GetValue<string>();
                 InstallationId = settings["installation_id"]!.GetValue<string>();
                 UseGameforge = settings["provider"]!.GetValue<string>() == "gameforge";
-                UseOfficialSession = settings["use_official_session"]?.GetValue<string>() == "true";
                 PrivateAuthUrl = settings["private_auth_url"]!.GetValue<string>();
                 PrivateServerHost = settings["private_server_host"]!.GetValue<string>();
                 PrivatePortRemap = settings["private_port_remap"]!.GetValue<string>();
@@ -789,7 +790,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (!UseGameforge || !UseOfficialSession || SignedIn) return false;
         // The official client may hold another account than the saved login on screen.
-        if (!string.IsNullOrWhiteSpace(SignInEmail)) return false;
+        if (!string.IsNullOrWhiteSpace(SignInEmail) || Logins.Any(login => login.Key == currentLoginKey)) return false;
         string? token;
         try { token = await Task.Run(GameforgeOfficialClientSession.TryReadToken); }
         catch (Exception) { return false; }
