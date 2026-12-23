@@ -51,7 +51,7 @@ public sealed class WasiToolchain : IDisposable
             }
             if (module is null)
             {
-                app.Status("tools", "Preparing the WebAssembly compiler for this computer (once)…");
+                app.Status("tools", "Setting up the game build tools (first time only)…");
                 module = await Task.Run(() => Module.FromFile(engine, wasm), token);
                 Directory.CreateDirectory(cache);
                 var temporary = compiled + "." + Guid.NewGuid().ToString("N");
@@ -92,13 +92,13 @@ public sealed class WasiToolchain : IDisposable
                         hash.AppendData(buffer, 0, length);
                         await output.WriteAsync(buffer.AsMemory(0, length), token);
                         done += length;
-                        if (size > 0) app.Status("tools", $"Downloading the WebAssembly compiler · {done >> 20} of {size >> 20} MB", done / (double)size);
+                        if (size > 0) app.Status("tools", $"Downloading the game build tools · {done >> 20} of {size >> 20} MB", done / (double)size);
                     }
                 }
                 if ("sha512-" + Convert.ToBase64String(hash.GetHashAndReset()) != PackageIntegrity)
                     throw new InvalidDataException("The downloaded WebAssembly compiler does not match its published checksum.");
             }
-            app.Status("tools", "Unpacking the WebAssembly compiler…");
+            app.Status("tools", "Unpacking the game build tools…");
             await using (var file = File.OpenRead(archive))
             await using (var gzip = new GZipStream(file, CompressionMode.Decompress))
             {

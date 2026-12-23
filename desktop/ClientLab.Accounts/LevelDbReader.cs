@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 
-namespace NosCore.ClientLab.Launcher.Services;
+namespace NosCore.ClientLab.Accounts;
 
 /// <summary>
 /// Minimal read-only LevelDB reader for Chromium Local Storage: walks the write-ahead <c>.log</c> files and the

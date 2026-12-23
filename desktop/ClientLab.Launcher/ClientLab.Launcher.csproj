@@ -17,6 +17,10 @@
     <CefGlueTargetPlatform Condition="'$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">osx-$(CefArchitecture)</CefGlueTargetPlatform>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../ClientLab.Accounts/ClientLab.Accounts.csproj" />
+    <Using Include="NosCore.ClientLab.Accounts" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
@@ -39,7 +43,6 @@
   </Target>
   <ItemGroup>
     <AvaloniaResource Include="Assets/**" />
-    <EmbeddedResource Include="Assets/gameforge-verification.js" LogicalName="GameforgeVerification.js" />
     <EmbeddedResource Include="Assets/browser-launcher.html" LogicalName="BrowserLauncher.html" />
     <EmbeddedResource Include="Assets/packet-logger.html" LogicalName="PacketLogger.html" />
     <EmbeddedResource Include="Assets/noscore.png" LogicalName="LauncherLogo.png" />

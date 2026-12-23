@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
-using NosCore.ClientLab.Launcher.Services;
 
 internal static class BrowserIdentityChecks
 {
