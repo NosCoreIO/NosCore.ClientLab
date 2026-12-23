@@ -788,6 +788,8 @@ public partial class MainViewModel : ObservableObject
     private async Task<bool> ResumeOfficialClientSessionAsync(int generation)
     {
         if (!UseGameforge || !UseOfficialSession || SignedIn) return false;
+        // The official client may hold another account than the saved login on screen.
+        if (!string.IsNullOrWhiteSpace(SignInEmail)) return false;
         string? token;
         try { token = await Task.Run(GameforgeOfficialClientSession.TryReadToken); }
         catch (Exception) { return false; }
