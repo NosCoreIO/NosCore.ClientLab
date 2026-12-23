@@ -50,11 +50,21 @@ internal static class Program
             RunBrowserAsync(args).GetAwaiter().GetResult();
             return 0;
         }
-        int exitCode;
+        if (!args.Contains("--game-url") && Services.SingleInstance.Acquire(DataDirectory) is null) return 0;
+        var exitCode = 1;
         try { exitCode = BuildAvaloniaApp().StartWithClassicDesktopLifetime(args); }
-        finally { if (browserInitialized) CefRuntime.Shutdown(); }
-        return RestartRequested ? NosCore.ClientLab.Updates.LauncherUpdate.RestartExitCode : exitCode;
+        finally
+        {
+            if (browserInitialized)
+            {
+                BrowserLifetime.PumpUntilAllClosed(TimeSpan.FromSeconds(5));
+                BrowserLifetime.Shutdown(ExitCode(exitCode), TimeSpan.FromSeconds(10));
+            }
+        }
+        return ExitCode(exitCode);
     }
+
+    private static int ExitCode(int exitCode) => RestartRequested ? NosCore.ClientLab.Updates.LauncherUpdate.RestartExitCode : exitCode;
 
     public static string? Option(string name)
     {

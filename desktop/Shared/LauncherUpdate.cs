@@ -65,6 +65,11 @@ public static class LauncherUpdate
         return true;
     }
 
+    /// <summary>Whether a launcher replaces itself with published releases. A local build (a <c>-local</c> prerelease)
+    /// never does: a release with the same number would otherwise count as newer and silently replace it.</summary>
+    public static bool SelfUpdates(string version) =>
+        TryParseVersion(version, out var parsed) && !parsed.Pre.Split('.').Any(part => part.StartsWith("local", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>Semantic-version order; a prerelease sorts before its release. Unparseable versions sort first.</summary>
     public static int CompareVersions(string left, string right)
     {
@@ -171,6 +176,19 @@ public static class LauncherUpdate
         }
         Discard(updates);
         return true;
+    }
+
+    /// <summary>Every bootstrap holds this lock, shared, while it runs from <paramref name="executable"/>; replacing that
+    /// executable takes it exclusively, so it never happens under another bootstrap still running it, whose late assembly
+    /// loads from its single-file bundle would then fail. Null when the lock is held the other way.</summary>
+    public static FileStream? LockExecutable(string cache, string executable, bool exclusive)
+    {
+        var path = Path.GetFullPath(executable);
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()) path = path.ToUpperInvariant();
+        Directory.CreateDirectory(cache);
+        var file = Path.Combine(cache, "running-" + Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(path)))[..16] + ".lock");
+        try { return new FileStream(file, FileMode.OpenOrCreate, exclusive ? FileAccess.ReadWrite : FileAccess.Read, exclusive ? FileShare.None : FileShare.Read); }
+        catch (IOException) { return null; }
     }
 
     /// <summary>Removes the executable a previous Windows update moved aside, once it is no longer running.</summary>

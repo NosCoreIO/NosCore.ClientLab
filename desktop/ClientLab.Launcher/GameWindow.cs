@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using NosCore.ClientLab.Launcher.Services;
 using Xilium.CefGlue.Avalonia;
 
 namespace NosCore.ClientLab.Launcher;
@@ -18,7 +19,8 @@ public sealed class GameWindow : Window
     private readonly DispatcherTimer statsTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private (int Width, int Height) applied;
     private Task? closeTask;
-    private bool allowClose, polling, exitRequested;
+    private bool allowClose, polling;
+    private readonly QuitRequest exitRequest = new(TimeProvider.System);
 
     public GameWindow(string url, Func<Task> closeRuntime, (int Width, int Height)? resolution = null, Action<int, int>? rememberResolution = null)
     {
@@ -37,12 +39,12 @@ public sealed class GameWindow : Window
         statsTimer.Tick += async (_, _) => await PollStatsAsync();
         Opened += (_, _) => statsTimer.Start();
         // Like the native client's close button, this asks the game to quit: it confirms with the player and saves its
-        // in-game options before exiting, and the window follows it. Closing again while it asks closes at once.
+        // in-game options before exiting, and the window follows it. Closing again right away closes at once.
         Closing += async (_, e) =>
         {
             if (allowClose) return;
             e.Cancel = true;
-            if (!exitRequested && await RequestGameExitAsync()) { exitRequested = true; return; }
+            if (!exitRequest.Insisted && await RequestGameExitAsync()) { exitRequest.Ask(); return; }
             await CloseGameAsync();
         };
     }
@@ -52,9 +54,9 @@ public sealed class GameWindow : Window
     private async Task CloseCoreAsync()
     {
         statsTimer.Stop();
-        browser.Dispose(); Content = null;
+        var closed = browser.CloseAsync(TimeSpan.FromSeconds(5)); Content = null;
         try { await closeRuntime(); }
-        finally { allowClose = true; Close(); }
+        finally { await closed; allowClose = true; Close(); }
     }
 
     private async Task<bool> RequestGameExitAsync()

@@ -17,6 +17,9 @@ internal static class LauncherUpdateChecks
         Check(LauncherUpdate.CompareVersions("1.0.0-rc.10", "1.0.0-rc.2") > 0, "Numeric prerelease parts must compare numerically.");
         Check(LauncherUpdate.CompareVersions("0.2.3+abc", "0.2.3") == 0, "Build metadata must not affect order.");
         Check(LauncherUpdate.CompareVersions("garbage", "0.0.1") < 0, "An unparseable version must never look newer.");
+        // A local build never replaces itself, not even with the release of the same number.
+        Check(LauncherUpdate.SelfUpdates("0.3.0") && LauncherUpdate.SelfUpdates("0.3.0-rc.1") && !LauncherUpdate.SelfUpdates("0.3.0-local") &&
+              !LauncherUpdate.SelfUpdates("0.3.0-local.2") && !LauncherUpdate.SelfUpdates("garbage"), "Local builds are not told apart from releases.");
 
         // Manifest parsing rejects unsafe names and malformed checksums.
         var sha = new string('a', 64);
@@ -75,6 +78,22 @@ internal static class LauncherUpdateChecks
             LauncherUpdate.CleanupOld(target);
             Check(!Directory.EnumerateFiles(Path.GetDirectoryName(target)!, Path.GetFileName(target) + ".*old").Any() && !File.Exists(target + ".new"), "Leftover executables were not cleaned up.");
 
+            // A bootstrap never swaps the executable another one still runs, and two can run it side by side.
+            var locks = Path.Combine(root, "locks");
+            using (var running = LauncherUpdate.LockExecutable(locks, target, exclusive: false))
+            using (var second = LauncherUpdate.LockExecutable(locks, target, exclusive: false))
+            {
+                Check(running is not null && second is not null, "Two bootstraps could not run the same executable.");
+                Check(LauncherUpdate.LockExecutable(locks, target, exclusive: true) is null, "An executable another bootstrap runs could be replaced.");
+                using var other = LauncherUpdate.LockExecutable(locks, target + "-elsewhere", exclusive: true);
+                Check(other is not null, "A bootstrap running elsewhere blocked this one's update.");
+            }
+            using (var swapping = LauncherUpdate.LockExecutable(locks, target, exclusive: true))
+            {
+                Check(swapping is not null, "An executable no bootstrap runs could not be replaced.");
+                Check(LauncherUpdate.LockExecutable(locks, target, exclusive: false) is null, "A bootstrap started running an executable while it was being replaced.");
+            }
+
             // End to end through the launcher service, against a fake release server.
             var server = new FakeReleases(release, payload);
             var log = new List<string>();
@@ -89,13 +108,20 @@ internal static class LauncherUpdateChecks
             }
             using (var dev = new LauncherUpdates(log.Add, bootstrapPath: "", runtime: "test-rid", currentVersion: "0.2.7", updatesDirectory: updates, handler: server))
                 Check(!dev.Enabled && await dev.CheckAsync(CancellationToken.None) is null, "A launcher without a bootstrap must not update itself.");
+            using (var local = new LauncherUpdates(log.Add, bootstrapPath: target, runtime: "test-rid", currentVersion: "0.2.8-local", updatesDirectory: updates, handler: server,
+                manifestUrl: "https://releases.invalid/release-manifest.json", assetBaseUrl: "https://releases.invalid/"))
+            {
+                var requests = server.AssetRequests;
+                Check(!local.Enabled && await local.CheckAsync(CancellationToken.None) is null && server.AssetRequests == requests,
+                    "A local build downloaded the release with its own number.");
+            }
             using (var offline = new LauncherUpdates(log.Add, bootstrapPath: target, runtime: "test-rid", currentVersion: "0.2.7",
                 updatesDirectory: Path.Combine(root, "offline"), handler: new FakeReleases(null, payload), manifestUrl: "https://releases.invalid/release-manifest.json"))
                 Check(await offline.CheckAsync(CancellationToken.None) is null && log.Any(line => line.StartsWith("Launcher update check skipped", StringComparison.Ordinal)),
                     "A failed update check must only be logged.");
         }
         finally { Directory.Delete(root, recursive: true); }
-        Console.WriteLine("PASS: launcher self-update versions, manifest, checksum rejection, staging and swap.");
+        Console.WriteLine("PASS: launcher self-update versions, manifest, checksum rejection, staging, and a swap that waits until no other bootstrap runs the executable.");
     }
 
     private static async Task<string> Rewrite(string updates, byte[] payload)
