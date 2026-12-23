@@ -84,6 +84,7 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private string javaPath = "";
     [ObservableProperty] private string emccPath = "";
     [ObservableProperty] private bool useGameforge = true;
+    [ObservableProperty] private bool useOfficialSession;
     [ObservableProperty] private bool gameMusic = true;
     [ObservableProperty] private bool gameSoundEffects = true;
     [ObservableProperty] private bool gameSpatialSound = true;
@@ -198,7 +199,9 @@ public partial class MainViewModel : ObservableObject
             try { await LoadGameOptionsAsync(); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             { Notice = "Game preferences could not be loaded: " + error.Message; }
-            UseGameforge = Coordinator.Snapshot()["settings"]!["provider"]!.GetValue<string>() == "gameforge";
+            var settings = Coordinator.Snapshot()["settings"]!;
+            UseGameforge = settings["provider"]!.GetValue<string>() == "gameforge";
+            UseOfficialSession = settings["use_official_session"]?.GetValue<string>() == "true";
             await LoadSavedSignInAsync();
             Initialized = true;
             Coordinator.Start("startup");
@@ -534,6 +537,8 @@ public partial class MainViewModel : ObservableObject
     partial void OnPrivateServerHostChanged(string value) => SettingChanged();
     partial void OnPrivatePortRemapChanged(string value) => SettingChanged();
     partial void OnPacketLoggerChanged(bool value) => SettingChanged();
+    partial void OnUseOfficialSessionChanged(bool value) => SettingChanged();
+    public bool OfficialSessionAvailable => OperatingSystem.IsWindows();
     partial void OnPacketPluginChanged(string value) => SettingChanged();
 
     [RelayCommand]
@@ -555,6 +560,7 @@ public partial class MainViewModel : ObservableObject
         {
             ["import_dir"] = ImportDirectory, ["identity_file"] = IdentityFile,
             ["installation_id"] = InstallationId, ["provider"] = UseGameforge ? "gameforge" : "noscore",
+            ["use_official_session"] = UseOfficialSession ? "true" : "false",
             ["private_auth_url"] = PrivateAuthUrl, ["private_server_host"] = PrivateServerHost, ["private_port_remap"] = PrivatePortRemap,
             ["packet_logger"] = PacketLogger ? "true" : "false", ["packet_plugin"] = PacketPlugin,
             ["python"] = PythonPath, ["ghidra"] = GhidraPath, ["java"] = JavaPath, ["emcc"] = EmccPath,
@@ -777,6 +783,42 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
+    /// <summary>Imports the signed-in session from the official Gameforge client so ClientLab resumes without a password
+    /// or CAPTCHA. On success <see cref="SelectAccount"/> persists the session to our own vault, so later starts resume
+    /// from ours first. On any failure it falls through to the password path silently; the token is never surfaced.</summary>
+    private async Task<bool> ResumeOfficialClientSessionAsync(int generation)
+    {
+        if (!UseGameforge || !UseOfficialSession || SignedIn) return false;
+        // The official client may hold another account than the saved login on screen.
+        if (!string.IsNullOrWhiteSpace(SignInEmail) || Logins.Any(login => login.Key == currentLoginKey)) return false;
+        string? token;
+        try { token = await Task.Run(GameforgeOfficialClientSession.TryReadToken); }
+        catch (Exception) { return false; }
+        if (token is null || Superseded(generation)) return false;
+        GameforgeSignIn? current = null;
+        try
+        {
+            current = CreateSignIn();
+            // The official client's session carries no saved user agent, so the identity browser must supply one.
+            if (deferredIdentity is { } identity) await identity.StartAsync();
+            await current.ResumeAsync(token);
+            if (Superseded(generation) || current != signIn) return false;
+            RefreshSignIn();
+            var account = SignInAccounts.FirstOrDefault(item => item.Id == rememberedAccountId) ?? (SignInAccounts.Count == 1 ? SignInAccounts[0] : null);
+            if (account is not null) SelectAccount(account.Id);
+            else SignInVisible = true;
+            return true;
+        }
+        catch (Exception)
+        {
+            // Nothing of ours to forget here, and the token must never reach a notice or log.
+            if (Superseded(generation)) return false;
+            if (current is not null && current == signIn) { signIn.Dispose(); signIn = null; deferredIdentity = null; }
+            RefreshSignIn();
+            return false;
+        }
+    }
+
     private async Task KeepSessionAsync()
     {
         if (sessionStore is not { } store || signIn?.SessionToken is not { } token || selectedAccountId is not { } account) return;
@@ -901,6 +943,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (!UseGameforge) return;
         if (await ResumeSessionAsync(generation) || Superseded(generation)) return;
+        if (await ResumeOfficialClientSessionAsync(generation) || Superseded(generation)) return;
         // A password Gameforge refused is not tried again until the player signs in with it.
         if (SignedIn || savedPasswordRefused || string.IsNullOrWhiteSpace(SignInEmail) || string.IsNullOrEmpty(SignInPassword)) return;
         try { CreateSignIn(); }

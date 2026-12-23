@@ -202,6 +202,10 @@
               <TextBlock Text="Gameforge sign-in" FontSize="15" FontWeight="SemiBold" />
               <TextBlock Text="Choose Gameforge or Private server on Home." Classes="muted" />
               <TextBlock Text="Remember me stores your email and password in the system credential store. Sign out removes them." Classes="muted" TextWrapping="Wrap" FontSize="12" />
+              <StackPanel Spacing="6" IsVisible="{Binding OfficialSessionAvailable}">
+                <CheckBox Content="Use the official Gameforge client's sign-in" IsChecked="{Binding UseOfficialSession}" />
+                <TextBlock Text="When ClientLab has no saved login, it reads the one the official client keeps on this computer, so you do not type your password again." Classes="muted" TextWrapping="Wrap" FontSize="12" />
+              </StackPanel>
             </StackPanel></Border>
             <Border Classes="card" Padding="22" IsVisible="{Binding !UseGameforge}"><StackPanel Spacing="10">
               <TextBlock Text="Private server" FontSize="15" FontWeight="SemiBold" />

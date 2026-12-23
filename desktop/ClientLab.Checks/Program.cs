@@ -122,6 +122,7 @@ VerifiedClientChecks.Run();
 await GameFilesChecks.RunAsync();
 await LauncherUpdateChecks.RunAsync();
 await BrowserRuntimeChecks.RunAsync();
+OfficialSessionChecks.Run();
 
 if (OperatingSystem.IsWindows())
 {
