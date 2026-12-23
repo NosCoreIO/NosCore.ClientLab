@@ -32,7 +32,7 @@ public sealed class SingleInstance : IDisposable
         var name = PipeName(dataDirectory);
         if (TryHold(dataDirectory, name) is { } instance) return instance;
         // A launcher that is closing no longer answers (Closing): this start waits for it to finish and takes over.
-        for (var attempt = 0; attempt < 5; attempt++)
+        for (var attempt = 0; attempt < 30; attempt++)
         {
             if (Signal(name)) return null;
             if (TryHold(dataDirectory, name) is { } next) return next;
@@ -89,7 +89,7 @@ public sealed class SingleInstance : IDisposable
             if (OperatingSystem.IsWindows()) AllowSetForegroundWindow(-1);
             using var client = new NamedPipeClientStream(".", name, PipeDirection.Out, PipeOptions.CurrentUserOnly);
             // Connecting is the request: the running launcher comes forward when it accepts.
-            client.Connect(3000);
+            client.Connect(500);
             return true;
         }
         catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException) { return false; }
@@ -103,7 +103,7 @@ public sealed class SingleInstance : IDisposable
 
     public void Dispose()
     {
-        stopped.Cancel();
+        Closing(); // The next holder's starts must not reach this listener.
         held.Dispose();
         if (Current == this) Current = null;
     }

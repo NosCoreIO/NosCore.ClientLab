@@ -142,6 +142,11 @@ internal static class FakeEmcc
             File.WriteAllText(Path.ChangeExtension(target, ".wasm"), content);
             File.WriteAllText(target + ".symbols", content);
         }
-        if (Environment.GetEnvironmentVariable(LogVariable) is { Length: > 0 } log) File.AppendAllText(log, (link ? "link" : "compile") + "\n");
+        if (Environment.GetEnvironmentVariable(LogVariable) is not { Length: > 0 } log) return;
+        // Compiles run in parallel, and Windows refuses a second writer.
+        using var turn = new Mutex(false, "ClientLab-fake-emcc-log");
+        turn.WaitOne();
+        try { File.AppendAllText(log, (link ? "link" : "compile") + "\n"); }
+        finally { turn.ReleaseMutex(); }
     }
 }
