@@ -139,7 +139,6 @@ public partial class MainViewModel : ObservableObject
     public bool ShowCredentials => !SignedIn;
     public string WelcomeMessage => SignedIn ? "You're all set. Your next adventure is just a click away." : UseGameforge ? "Sign in with Gameforge and pick up where you left off." : "Your NosCore adventure, all in one place. Ready when you are.";
     public bool CanCheck => CanAct && !Running;
-    public bool CanSignOut => CanCheck && !SignInBusy;
     public bool CanSaveSettings => Initialized;
     public bool CanSelectMode => Initialized && !Running && !SignInBusy;
     public bool CanPlayCurrent => CanAct && HasBuild;
@@ -162,7 +161,7 @@ public partial class MainViewModel : ObservableObject
 
     private void NotifyActions()
     {
-        foreach (var name in new[] { nameof(CanAct), nameof(CanPrimary), nameof(CanCheck), nameof(CanSignOut), nameof(CanSaveSettings), nameof(CanSelectMode), nameof(CanPlayCurrent), nameof(ActionLabel), nameof(StatusLabel), nameof(IsIndeterminate), nameof(ShowCredentials), nameof(WelcomeMessage), nameof(CanSwitchLogin), nameof(ShowLoginSwitcher), nameof(ShowGameAccountPicker) })
+        foreach (var name in new[] { nameof(CanAct), nameof(CanPrimary), nameof(CanCheck), nameof(CanSaveSettings), nameof(CanSelectMode), nameof(CanPlayCurrent), nameof(ActionLabel), nameof(StatusLabel), nameof(IsIndeterminate), nameof(ShowCredentials), nameof(WelcomeMessage), nameof(CanSwitchLogin), nameof(ShowLoginSwitcher), nameof(ShowGameAccountPicker) })
             OnPropertyChanged(name);
     }
 
@@ -595,7 +594,10 @@ public partial class MainViewModel : ObservableObject
         }
         catch (Exception) { Notice = "Your account could not be saved to the system credential store."; }
         finally { credentialWrites.Release(); }
-        if (!remember) { await ForgetSessionAsync(session); await ForgetLoginAsync(key); }
+        if (remember) return;
+        // Remember me was switched back on during the delete.
+        if (RememberCredentials) { if (credentialStore == store && password.Length > 0) await SaveCredentialsAsync(email, password); return; }
+        await ForgetSessionAsync(session); await ForgetLoginAsync(key);
     }
 
     /// <summary>Keeps the saved password, but stops using it on its own once Gameforge has refused it.</summary>

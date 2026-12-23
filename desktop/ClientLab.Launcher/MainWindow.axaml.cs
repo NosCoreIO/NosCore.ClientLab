@@ -135,8 +135,9 @@ public partial class MainWindow : Window
         try
         {
             await collector.WaitUntilReadyAsync();
+            if (generation != identityGeneration) throw new OperationCanceledException("The identity browser was replaced.");
             // Shown only while it loads and collects.
-            if (generation == identityGeneration) IdentityBrowserHost.IsVisible = false;
+            IdentityBrowserHost.IsVisible = false;
             return collector;
         }
         catch
