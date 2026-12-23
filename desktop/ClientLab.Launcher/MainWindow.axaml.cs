@@ -23,7 +23,8 @@ public partial class MainWindow : Window
     private Task<IGameforgeIdentity>? identityCreation;
     private string? identityInstallation;
     private int identityGeneration;
-    private bool closing, closeAfterGame, shuttingDown;
+    private bool closing, shuttingDown;
+    private readonly QuitRequest closeAfterGame = new(TimeProvider.System);
     private static readonly DataFormat<string> CaptchaFormat = DataFormat.CreateStringApplicationFormat("ClientLab.CaptchaChoice");
     private MainViewModel.CaptchaChoice? captchaPointerChoice;
     private MainViewModel.CaptchaChoice? activeCaptchaDrag;
@@ -50,10 +51,10 @@ public partial class MainWindow : Window
             if (closing) return;
             e.Cancel = true;
             // A running game is asked to quit as its own close button does: it confirms with the player and saves its
-            // options, and the launcher closes after it. Closing the launcher again meanwhile closes both at once.
-            if (gameWindow is { } game && !closeAfterGame)
+            // options, and the launcher closes after it. Closing the launcher again right away closes both at once.
+            if (gameWindow is { } game && !closeAfterGame.Insisted)
             {
-                closeAfterGame = true;
+                closeAfterGame.Ask();
                 game.Activate(); game.Close();
                 return;
             }
@@ -212,7 +213,7 @@ public partial class MainWindow : Window
                     gameWindow = null;
                     try { if (model.Coordinator is not null) await model.Coordinator.CloseGameAsync(); await model.RefreshAsync(); }
                     catch (Exception error) { model.Notice = error.Message; }
-                    if (closeAfterGame) Close();
+                    if (closeAfterGame.Answered) Close();
                 }, coordinator?.LastGameResolution(), (width, height) => coordinator?.RememberGameResolution(width, height)) {
                     Icon = Icon, WindowState = options.FullScreen ? WindowState.FullScreen : WindowState.Normal };
                 gameWindow.Show();

@@ -103,6 +103,7 @@ await GameSettingsChecks.RunAsync();
 await RelayChecks.RunAsync();
 await ServeChecks.RunAsync();
 DiscoveryChecks.Run();
+QuitRequestChecks.Run();
 await StartupChecks.RunAsync();
 await AnalysisChecks.RunAsync();
 NewsChecks.Run();
