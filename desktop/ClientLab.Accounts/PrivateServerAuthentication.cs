@@ -23,7 +23,7 @@ public static class PrivateServerAuthentication
             using var response = await http.PostAsync(path, new StringContent(body.ToJsonString(), System.Text.Encoding.UTF8, "application/json"));
             if (!response.IsSuccessStatusCode)
                 throw new InvalidOperationException($"Private server rejected the sign-in request (HTTP {(int)response.StatusCode}).");
-            return JsonNode.Parse(await response.Content.ReadAsStringAsync()) as JsonObject ?? throw new InvalidDataException("The private server returned an empty response.");
+            return JsonNode.Parse(await response.Content.ReadAsStringAsync(), new JsonNodeOptions { PropertyNameCaseInsensitive = true }) as JsonObject ?? throw new InvalidDataException("The private server returned an empty response.");
         }
         var session = await Post("api/v1/auth/thin/sessions", new JsonObject {
             ["identity"] = username.Trim(), ["password"] = password, ["gfLang"] = "EN", ["locale"] = "en-GB", ["mfa"] = null });
