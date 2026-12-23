@@ -259,8 +259,10 @@ public sealed class GameforgeAuthentication : IDisposable
         if (!codeOnly)
         {
             var gameSession = Guid.NewGuid().ToString(); gsid = gameSession + "-" + RandomNumberGenerator.GetInt32(1000, 9999);
+            // Collected first: it can start the identity browser, whose user agent the request must then carry.
+            var verification = identity is null ? payload["iovationBlackbox"]?.GetValue<string>() : await identity.CreateAsync(http);
             var iovation = await RequestAsync("auth/iovation", identity?.UserAgent ?? userAgent, HttpMethod.Post,
-                new JsonObject { ["accountId"] = account, ["blackbox"] = identity is null ? payload["iovationBlackbox"]?.GetValue<string>() : await identity.CreateAsync(http), ["type"] = "play_now" }, session.Token);
+                new JsonObject { ["accountId"] = account, ["blackbox"] = verification, ["type"] = "play_now" }, session.Token);
             if (iovation["status"]?.GetValue<string>() != "ok") throw new InvalidOperationException("Gameforge did not accept identity verification.");
             await Task.Delay(1000);
             var extra = new JsonObject { ["features"] = new JsonArray(GameforgeLaunchFeatures.Collect()), ["installation"] = installation, ["session"] = gameSession };

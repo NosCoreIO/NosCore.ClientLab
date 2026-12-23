@@ -179,7 +179,7 @@
   };
   window.frameStats = { refreshes: 0, shown: 0, repeated: 0, overwritten: 0, capped: 0 };
   const queued = [];
-  let shownCount = null, lastProduced = 0;
+  let shownCount = null, lastProduced = -Infinity;
   function showFrame(refreshTime = performance.now()) {
     const f = window.frameStats;
     f.refreshes++;

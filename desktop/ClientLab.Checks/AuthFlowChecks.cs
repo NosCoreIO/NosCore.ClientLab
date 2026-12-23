@@ -106,6 +106,14 @@ internal static class AuthFlowChecks
             Check(starts == 1, "A launch code did not start the identity browser exactly once.");
         }
 
+        var updated = new DeferredGameforgeIdentity(identity.InstallationId, "Older-Test-Browser", () => Task.FromResult<IGameforgeIdentity>(identity));
+        using (var resumed = new GameforgeSignIn(new JsonObject(), updated, server))
+        {
+            await resumed.ResumeAsync("mock-token");
+            await resumed.ChooseAccountAsync(Server.Account);
+            Check(server.VerificationUserAgent == identity.UserAgent, "Device verification named another browser than the one that collected the fingerprint.");
+        }
+
         var gate = new TaskCompletionSource<IGameforgeIdentity>();
         var shared = new DeferredGameforgeIdentity(identity.InstallationId, null, () => { starts++; return gate.Task; });
         try { _ = shared.UserAgent; throw new Exception("An identity browser that has not started reported a user agent."); }
@@ -156,6 +164,7 @@ internal static class AuthFlowChecks
     {
         public const string Account = "25222222-3333-4444-5555-666666666666";
         public int Codes, SignIns;
+        public string? VerificationUserAgent;
         public bool RejectIdentity, TokenExpired, RefuseCode, TokenRevoked, RefusePassword;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -175,6 +184,7 @@ internal static class AuthFlowChecks
             if (TokenExpired) return Json(401, "{\"errorTypes\":[\"UNAUTHORIZED\"]}");
             if (path.EndsWith("/iovation"))
             {
+                VerificationUserAgent = request.Headers.GetValues("User-Agent").Single();
                 Check(body?["accountId"]?.ToString() == Account && body["type"]?.ToString() == "play_now" && identity.Request is null, "Device verification used the display name or stale launch metadata.");
                 return Json(RejectIdentity ? 403 : 200, RejectIdentity ? "{\"status\":\"failed\"}" : "{\"status\":\"ok\"}");
             }
