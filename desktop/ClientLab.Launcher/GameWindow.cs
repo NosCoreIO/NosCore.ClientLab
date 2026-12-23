@@ -15,7 +15,7 @@ namespace NosCore.ClientLab.Launcher;
 public sealed class GameWindow : Window
 {
     private const string StatsScript = "return window.gameFailed ? 'failed:' + window.gameFailed + ':' + (window.gameFailureAction || '') : " +
-        "window.gameExited ? 'exited:' + (window.gameExitCode ?? 0) : window.gameStats ? JSON.stringify(window.gameStats) : ''";
+        "window.gameLoginRefusal ? 'refused:' + window.gameLoginRefusal : window.gameExited ? 'exited:' + (window.gameExitCode ?? 0) : window.gameStats ? JSON.stringify(window.gameStats) : ''";
     private static readonly Size DefaultChrome = new(16, 39);
     private readonly AvaloniaCefBrowser browser;
     private readonly Func<Task> closeRuntime;
@@ -28,8 +28,8 @@ public sealed class GameWindow : Window
     private bool allowClose, polling;
     private readonly QuitRequest exitRequest = new(TimeProvider.System);
 
-    /// <summary>"start" when the game failed before it showed anything, "crash" when it stopped while running, or
-    /// "exit N" when it quit on its own with a failure code; null when it closed normally.</summary>
+    /// <summary>"start" when the game failed before it showed anything, "crash" when it stopped while running, "refused:"
+    /// and the reason when the login server refused the login, or "exit N" when it quit on its own with a failure code; null when it closed normally.</summary>
     public string? Failure { get; private set; }
     /// <summary>The player chose to see what went wrong in the launcher.</summary>
     public bool DetailsRequested { get; private set; }
@@ -148,6 +148,12 @@ public sealed class GameWindow : Window
                 var parts = json.Split(':');
                 Failure = parts[1];
                 if (parts[2] is "logs" or "close") { DetailsRequested = parts[2] == "logs"; _ = CloseGameAsync(); }
+                return;
+            }
+            if (json.StartsWith("refused:", StringComparison.Ordinal))
+            {
+                Failure = json;
+                _ = CloseGameAsync();
                 return;
             }
             if (json.StartsWith("exited:", StringComparison.Ordinal))

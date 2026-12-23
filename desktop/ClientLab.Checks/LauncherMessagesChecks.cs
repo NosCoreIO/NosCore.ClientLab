@@ -36,15 +36,17 @@ internal static class LauncherMessagesChecks
                 "Old launcher logs were not pruned to the newest files.");
 
             var data = Path.Combine(directory, "coordinator");
+            string activityFile;
             await using (var app = new LauncherCoordinator(data, data))
             {
                 for (var index = 0; index < 600; index++) app.Log("Game: profile: frame " + index);
                 app.Log("Game: FATAL: the reason it stopped");
                 var activity = app.Snapshot()["logs"]!.AsArray().Select(line => line!.GetValue<string>()).ToArray();
                 Check(activity.Length == 1 && activity[0].Contains("FATAL"), "The game's profile lines pushed other lines out of the Activity page.");
-                var file = await ReadSharedAsync(Directory.GetFiles(app.LogDirectory, "launcher-*.log").Single());
-                Check(file.Contains("Game: profile: frame 599") && file.Contains("FATAL"), "Profile lines or failures were missing from the log file.");
+                activityFile = Directory.GetFiles(app.LogDirectory, "launcher-*.log").Single();
             }
+            var file = await File.ReadAllTextAsync(activityFile);
+            Check(file.Contains("Game: profile: frame 599") && file.Contains("FATAL"), "Profile lines or failures were missing from the log file.");
         }
         finally
         {
@@ -68,7 +70,8 @@ internal static class LauncherMessagesChecks
               MainViewModel.StageLabel("downloading").Contains("step 1 of 3") && !MainViewModel.StageLabel("compiling").Contains("ompil"),
             "Preparation steps did not read as numbered plain steps.");
         Check(MainViewModel.GameFailureNotice("start").StartsWith("NosTale could not start.") && MainViewModel.GameFailureNotice("crash").StartsWith("NosTale stopped unexpectedly.") &&
-              MainViewModel.GameFailureNotice("exit 3").Contains("exit code 3") && MainViewModel.GameFailureNotice("crash").Contains("Activity"),
+              MainViewModel.GameFailureNotice("exit 3").Contains("exit code 3") && MainViewModel.GameFailureNotice("crash").Contains("Activity") &&
+              MainViewModel.GameFailureNotice("refused:The password is wrong. (failc 5)") == "The password is wrong. (failc 5)",
             "A game that failed did not tell the player what happened and where to look.");
         Check(LauncherCoordinator.PlainError(new HttpRequestException("No connection could be made (127.0.0.1:9)")).Contains("internet connection") &&
               LauncherCoordinator.PlainError(new TaskCanceledException("The operation has timed out.")).Contains("too long") &&
@@ -81,13 +84,6 @@ internal static class LauncherMessagesChecks
         view.CurrentPage = "library"; view.SignInVisible = true;
         Check(!view.PlayIsDefault, "Enter in the sign-in dialog would launch the game.");
         Console.WriteLine("PASS: Activity lines go to a daily log file (pruned to the newest 10) without the game's profile lines crowding the Activity page; the game window's placement round-trips and is only restored on screen; the news carousel leaves the hero room; steps and game failures read plainly; and Enter plays only from Home.");
-    }
-
-    private static async Task<string> ReadSharedAsync(string path)
-    {
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var reader = new StreamReader(stream);
-        return await reader.ReadToEndAsync();
     }
 
     private static void Check(bool condition, string error) { if (!condition) throw new Exception(error); }

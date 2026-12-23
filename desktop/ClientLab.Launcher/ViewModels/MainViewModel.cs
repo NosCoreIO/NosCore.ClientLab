@@ -381,7 +381,7 @@ public partial class MainViewModel : ObservableObject
         if (showDetails) CurrentPage = "activity";
     }
 
-    public static string GameFailureNotice(string failure) => (failure switch
+    public static string GameFailureNotice(string failure) => failure.StartsWith("refused:", StringComparison.Ordinal) ? failure["refused:".Length..] : (failure switch
     {
         "start" => "NosTale could not start.",
         "crash" => "NosTale stopped unexpectedly.",

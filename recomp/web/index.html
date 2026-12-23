@@ -549,8 +549,9 @@
     const panel = box.appendChild(document.createElement('div'));
     panel.setAttribute('role', 'alert');
     panel.appendChild(document.createElement('h1')).textContent = 'Login refused';
-    panel.appendChild(document.createElement('p')).textContent =
-      `${LOGIN_REFUSALS[code] ?? 'The login server refused the login.'} (failc ${code})`;
+    // The desktop window closes with the game, so the launcher repeats this text (GameWindow).
+    window.gameLoginRefusal = `${LOGIN_REFUSALS[code] ?? 'The login server refused the login.'} (failc ${code})`;
+    panel.appendChild(document.createElement('p')).textContent = window.gameLoginRefusal;
   }
 
   function messageBox(d, done) {

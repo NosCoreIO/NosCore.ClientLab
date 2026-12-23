@@ -7,6 +7,8 @@ namespace NosCore.ClientLab.Launcher.Services;
 public sealed class LauncherLog : IDisposable
 {
     public const int KeptFiles = 10;
+    // Outside Windows only an unshared file keeps a second .NET writer out; other programs can read it either way.
+    private static readonly FileShare Sharing = OperatingSystem.IsWindows() ? FileShare.Read | FileShare.Delete : FileShare.None;
     private readonly object gate = new();
     private readonly Func<DateTime> clock;
     private StreamWriter? writer;
@@ -53,7 +55,7 @@ public sealed class LauncherLog : IDisposable
             var path = Path.Combine(Directory, candidate + ".log");
             try
             {
-                var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read | FileShare.Delete);
+                var stream = new FileStream(path, FileMode.Append, FileAccess.Write, Sharing);
                 writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
                 FilePath = path;
                 break;
