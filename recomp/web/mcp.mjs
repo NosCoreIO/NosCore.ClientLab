@@ -647,9 +647,11 @@ async function walk({ x, y, wait = true, timeout = 30, through_portal: throughPo
   const end = Date.now() + timeout * 1000;
   // With portals around, the route is planned around them up front; otherwise the client's own walk goes first, and
   // since it gives up on long detours, a stalled walk is retried along waypoints from the map grid.
-  let c = known.length ? null : await walkLeg(x, y, end);
+  // Read once for the whole walk: read again per leg, a move finishing between two legs would pass for the starting room.
+  const room = { map: (await control({ op: 'state', kinds: ['none'] })).character?.map, portals: all };
+  let c = known.length ? null : await walkLeg(x, y, end, room);
   if (c?.changedMap) return c.character;
-  if (c?.arrived) return throughPortal ? afterPortal(c.character, end) : c.character;
+  if (c?.arrived) return throughPortal ? afterPortal(c.character, end, room) : c.character;
   if (c?.timedOut) throw new Error(`timed out at [${c.character.x},${c.character.y}] on the way to [${x},${y}]`);
   const from = c?.character ?? (await control({ op: 'state', kinds: ['none'] })).character;
   const grid = await control({ op: 'grid' });
@@ -671,19 +673,28 @@ async function walk({ x, y, wait = true, timeout = 30, through_portal: throughPo
     while (known.length && i > first && !legSafe(grid, at, path[i], avoid, i - path.indexOf(at))) i--;
     const p = path[i];
     at = p;
-    c = await walkLeg(p.x, p.y, end);
+    c = await walkLeg(p.x, p.y, end, room);
     if (c.changedMap) return c.character;
     if (!c.arrived) throw new Error(`stopped at [${c.character.x},${c.character.y}] on the way to [${x},${y}] (waypoint [${p.x},${p.y}]${c.timedOut ? ', timed out' : ''})`);
-    if (i === path.length - 1) return throughPortal ? afterPortal(c.character, end) : c.character;
+    if (i === path.length - 1) return throughPortal ? afterPortal(c.character, end, room) : c.character;
   }
 }
 const WAYPOINT = 8;
 
-// The server moves the character a moment after it steps on a portal; until then the client still shows the old map.
-async function afterPortal(arrived, end) {
+// Every room of a time-space can use the same map number, and portal ids are unique within a run: a portal list that
+// shares no id with the one before is another room. A list still empty while the room loads says nothing.
+async function leftRoom(before, c) {
+  if (c.map !== before.map) return true;
+  if (!before.portals.length) return false;
+  const now = await portals();
+  return now.length > 0 && !now.some((p) => before.portals.some((b) => b.id === p.id));
+}
+
+// The server moves the character a moment after it steps on a portal; until then the client still shows the old room.
+async function afterPortal(arrived, end, room) {
   for (const stop = Math.min(end, Date.now() + 10000); Date.now() < stop; await sleep(250)) {
     const c = (await control({ op: 'state', kinds: ['none'] })).character;
-    if (c && c.map !== arrived.map) return settled(c);
+    if (c && await leftRoom(room, c)) return settled(c);
   }
   return arrived;
 }
@@ -756,9 +767,8 @@ function legSafe(grid, a, b, avoid, steps) {
   return true;
 }
 
-async function walkLeg(x, y, end) {
+async function walkLeg(x, y, end, room) {
   if (Date.now() >= end) return { arrived: false, timedOut: true, character: (await control({ op: 'state', kinds: ['none'] })).character };
-  const map = (await control({ op: 'state', kinds: ['none'] })).character?.map;
   await control({ op: 'walk', x, y });
   let last = null, still = 0, c = null, away = 0;
   for (; Date.now() < end; await sleep(500)) {
@@ -766,7 +776,7 @@ async function walkLeg(x, y, end) {
     c = (await control({ op: 'state', kinds: ['none'] })).character;
     // A portal on the way loads another map; the character is missing from the state while it loads.
     if (!c) { if (++away > 20) throw new Error('not in the world'); continue; }
-    if (c.map !== map) return { arrived: false, changedMap: true, character: await settled(c) };
+    if (await leftRoom(room, c)) return { arrived: false, changedMap: true, character: await settled(c) };
     if (c.x === x && c.y === y) return { arrived: true, character: c };
     still = last && last.x === c.x && last.y === c.y ? still + 1 : 0;
     if (still >= 6) return { arrived: false, character: c };
