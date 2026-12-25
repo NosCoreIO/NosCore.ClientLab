@@ -847,7 +847,7 @@ const TOOLS = [
       return json(fps === undefined ? s : { fps, ...s });
     } },
   { name: 'skills', description: 'Learned skills with cast id, range, area, MP cost and whether each is off cooldown.', inputSchema: obj(), run: () => control({ op: 'skills' }).then(json) },
-  { name: 'inventory', description: 'Inventory items (vnum, pocket, slot, amount, name).', inputSchema: obj(), run: () => control({ op: 'inventory' }).then(json) },
+  { name: 'inventory', description: 'Items of every inventory pocket: 0 equipment, 1 main, 2 etc, 3 miniland, 6 specialist, 7 costume, 9 mount, 10 raid (vnum, pocket, slot, amount, name).', inputSchema: obj(), run: () => control({ op: 'inventory' }).then(json) },
   { name: 'map_grid', description: 'The walkability grid of the current map: one row string per y, "." walkable, "#" blocked.', inputSchema: obj(), run: () => control({ op: 'grid' }).then(json) },
   { name: 'walk', description: 'Walk to a cell like a floor click (standing up first if sitting); the mates in control (clicked on, see pet_select) are ordered along as a click orders them. Waits for arrival unless wait is false.',
     inputSchema: obj({ x: { type: 'integer' }, y: { type: 'integer' }, wait: { type: 'boolean' }, timeout: { type: 'number', description: 'Seconds' },

@@ -72,8 +72,8 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     scene: 'A1 ?? ?? ?? ?? 8B 00 8B 70 ?? 8D 86',
     player: 'A1 ?? ?? ?? ?? 8B 00 3B 78 ?? 0F 84',
     inventory: 'A1 ?? ?? ?? ?? 8B 00 8B 80 ?? ?? ?? ?? E8 ?? ?? ?? ?? 83 7D ?? ?? 75',
-    // The inventory reading the list of its open pocket: `mov al, [ebx + tab]; mov eax, [ebx + eax*4 + pockets]`.
-    pockets: '33 C0 8A 83 ?? ?? 00 00 8B 84 83 ?? ?? 00 00 E8',
+    // The client's lookup of a pocket's item list: (list to fill in, window 0 for the bag, pocket), true when there is one.
+    pocketList: '53 33 DB 83 FA 06 0F 87 ?? ?? ?? ?? FF 24 95 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 83 F9 0A',
     mates: 'A1 ?? ?? ?? ?? 8B 00 8B 10 FF 52 ?? 6A ?? A1',
     buffs: 'A1 ?? ?? ?? ?? 8B 00 8B 80 ?? ?? ?? ?? 8B 10 FF 52 ?? E8',
     skills: 'A1 ?? ?? ?? ?? 8B 00 8B 80 ?? ?? ?? ?? 8B D3 E8 ?? ?? ?? ?? 8B D8',
@@ -184,7 +184,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     if (api) return api;
     api = {
       scene: global(SIG.scene), player: global(SIG.player), inventory: global(SIG.inventory), mates: global(SIG.mates),
-      pockets: (() => { const site = scan(SIG.pockets); return site ? u32(site + 11) : 0; })(),
+      pocketList: scan(SIG.pocketList),
       buffs: global(SIG.buffs), skills: global(SIG.skills), skillUi: global(SIG.skillUi),
       mateManager: global(SIG.mateManager), targetUi: global(SIG.targetUi),
       preWalk: scan(SIG.preWalk), walk: scan(SIG.walk), interact: scan(SIG.interact), armSkill: scan(SIG.armSkill),
@@ -268,12 +268,17 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     return out;
   }
 
-  // The equipment, main and etc. pockets: one list each, indexed by slot, empty slots nil.
-  const pocketLists = (inv) => { const first = need(resolve().pockets, 'inventory pockets not found in this build'); return [first, first + 4, first + 8].map((o) => ptr(inv + o)); };
+  // The bag's pockets as the client numbers them: equipment, main, etc., miniland, specialist, costume, mount and raid.
+  const POCKETS = [0, 1, 2, 3, 6, 7, 9, 10];
+  // One list per pocket, indexed by slot, empty slots nil.
+  const pocketLists = () => {
+    const lookup = need(resolve().pocketList, 'inventory pockets not found in this build');
+    return POCKETS.map((pocket) => { const out = scratchRecord(); return call(lookup, out, 0, pocket) & 0xff ? ptr(out) : 0; });
+  };
   function inventoryItems() {
     const inv = obj('inventory'), out = [];
     if (!inv) return out;
-    for (const list of pocketLists(inv)) {
+    for (const list of pocketLists()) {
       for (let i = 0, n = listCount(list); i < n; i++) {
         const item = ptr(listItem(list, i)), def = item && ptr(item + 0x08);
         if (item && def) out.push({ item, def });
