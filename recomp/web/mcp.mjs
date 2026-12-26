@@ -720,7 +720,7 @@ async function settled(c) {
 
 // A walk that ends on or next to a portal arms the client's portal request, so the character standing on an arrival
 // portal would go straight back. Near a portal it is stopped on the closest cell two away from every portal instead,
-// reached in one leg no route of which passes another portal; elsewhere on its own cell.
+// on the side where the map goes on and reached in one leg no route of which passes another portal; elsewhere on its own cell.
 async function stopWalk(at) {
   const known = await portals();
   if (!known.some((p) => cells(p, at) <= 1)) return control({ op: 'walk', x: at.x, y: at.y });
@@ -729,19 +729,41 @@ async function stopWalk(at) {
   if (to) await control({ op: 'walk', x: to.x, y: to.y });
 }
 
+// A portal at the mouth of a dead end has clear cells on both sides: the side with the most room is where the map goes on.
 function clearOfPortals(grid, from, known) {
   if (!grid) return null;
   const avoid = portalAvoid(known, from);
+  const room = roomOffPortals(grid, known);
   let best = null;
-  for (let d = 2; d <= 6 && !best; d++)
+  for (let d = 2; d <= 6; d++)
     for (let cy = from.y - d; cy <= from.y + d; cy++)
       for (let cx = from.x - d; cx <= from.x + d; cx++) {
-        const c = { x: cx, y: cy };
-        if (cells(c, from) !== d || grid.rows[cy]?.[cx] !== '.' || known.some((p) => cells(p, c) < 2)) continue;
+        const c = { x: cx, y: cy, room: room(cx, cy), far: Math.abs(cx - from.x) + Math.abs(cy - from.y) };
+        if (cells(c, from) !== d || !c.room) continue;
+        if (best && (c.room < best.room || (c.room === best.room && (cells(best, from) < d || best.far <= c.far)))) continue;
         const path = gridPath(grid, from, c, avoid);
-        if (path && legSafe(grid, from, c, avoid, path.length) && (!best || Math.abs(cx - from.x) + Math.abs(cy - from.y) < Math.abs(best.x - from.x) + Math.abs(best.y - from.y))) best = c;
+        if (path && legSafe(grid, from, c, avoid, path.length)) best = c;
       }
   return best;
+}
+
+// How many cells can be walked to from a cell without coming next to a portal; 0 for a cell that is blocked or next to one.
+function roomOffPortals({ width: w, height: h, rows }, known) {
+  const open = (x, y) => x >= 0 && y >= 0 && x < w && y < h && rows[y][x] === '.' && !known.some((p) => cells(p, { x, y }) < 2);
+  const sizes = new Map();
+  return (x, y) => {
+    if (!open(x, y)) return 0;
+    if (!sizes.has(y * w + x)) {
+      const seen = new Set([y * w + x]);
+      for (const n of seen) {
+        const nx = n % w, ny = (n / w) | 0;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]])
+          if (open(nx + dx, ny + dy)) seen.add((ny + dy) * w + nx + dx);
+      }
+      for (const n of seen) sizes.set(n, seen.size);
+    }
+    return sizes.get(y * w + x);
+  };
 }
 
 // Leaving an arrival portal is allowed: around the portal the character stands next to, only its own cell is avoided.
