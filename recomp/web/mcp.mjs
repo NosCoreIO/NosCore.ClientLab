@@ -989,7 +989,7 @@ const TOOLS = [
   { name: 'click', description: 'Click the game screen at [x,y] in screenshot pixels, for windows and dialogues.',
     inputSchema: obj({ x: { type: 'integer' }, y: { type: 'integer' }, button: { type: 'string', enum: ['left', 'right'] }, double: { type: 'boolean' } }, ['x', 'y']),
     run: (a) => click([a.x, a.y], a).then(() => settleInput()).then((w) => inputDone('clicked', w)) },
-  { name: 'drag', description: 'Drag with the mouse from [x,y] to [x2,y2] in screenshot pixels, the button held all the way, as for an item moved from the inventory onto a window, a slot or the floor.',
+  { name: 'drag', description: 'Drag with the mouse from [x,y] to [x2,y2] in screenshot pixels, the button held all the way, as for an item moved from the inventory onto a window, a slot or the floor. With the right button it turns the camera, and dragging down tilts it to look from higher up: do that where a front wall hides the room, as in many cave rooms.',
     inputSchema: obj({ x: { type: 'integer' }, y: { type: 'integer' }, x2: { type: 'integer' }, y2: { type: 'integer' },
       button: { type: 'string', enum: ['left', 'right'] }, steps: { type: 'integer', description: 'Moves between the two points (10 by default)' } }, ['x', 'y', 'x2', 'y2']),
     run: (a) => drag([a.x, a.y], [a.x2, a.y2], a).then(() => settleInput()).then((w) => inputDone('dragged', w)) },

@@ -138,6 +138,9 @@ The same generated C, built with Emscripten and linked with `recomp/port/` (a ho
 - Flag liveness: `repe cmpsb` with a zero count, and shifts by `cl` with a zero count, leave flags untouched. They count as flag readers.
 - The differential tester also caught: `cmpxchg` flags, PF on `lock inc`/`dec`/`xadd`, `#DE` on divide overflow, `fxch` operand order, and unnormal 80-bit loads.
 
+**Looks like a rendering bug, but is the client**
+- Cave rooms closed to the south (4605 and 4614, for example) are mostly black on entry, and characters in the black part are hidden. The room model has a black outer wall on that side, and the client starts the camera at the flattest tilt the map allows (26 degrees). Hold the right mouse button and drag down to tilt to 50 degrees: the room appears. Rooms open to the south have no wall there. The client fades only objects standing in front of the player, not the room model.
+
 **Process gotchas**
 - An antivirus scan locks the freshly linked exe, so `build.ps1` renames the old exe before linking.
 - Never let two loops or builds share one output directory.
