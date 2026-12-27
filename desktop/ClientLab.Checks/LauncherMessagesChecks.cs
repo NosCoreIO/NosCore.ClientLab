@@ -75,6 +75,7 @@ internal static class LauncherMessagesChecks
             "A game that failed did not tell the player what happened and where to look.");
         Check(LauncherCoordinator.PlainError(new HttpRequestException("No connection could be made (127.0.0.1:9)")).Contains("internet connection") &&
               LauncherCoordinator.PlainError(new TaskCanceledException("The operation has timed out.")).Contains("too long") &&
+              LauncherCoordinator.PlainError(new HttpIOException(HttpRequestError.ResponseEnded, "The server sent nothing for 60 seconds.")).Contains("internet connection") &&
               LauncherCoordinator.PlainError(new InvalidDataException("The client executable changed.")) == "The client executable changed.",
             "A failed update showed a raw network error instead of a plain sentence.");
         var view = new MainViewModel();

@@ -1191,7 +1191,7 @@ static void v_GetIndices(CPU* c) {
     RET(0);
 }
 
-/* ---- state blocks: a snapshot of render.c's state and ds, with a mask of the bytes the block covers ---- */
+/* ---- state blocks: a snapshot of render.c's state and ds, with a mask of the values the block covers, byte by byte ---- */
 
 typedef struct { uint8_t *state, *mask; } Block;
 static Block blocks[256];
@@ -1248,7 +1248,8 @@ static void v_EndStateBlock(CPU* c) {
     if (!(o = new_block())) { RET(0x8007000eu); return; }
     Block* b = block_of(o);
     state_save(b->state);
-    for (uint32_t k = 0; k < state_size(); k++) b->mask[k] = b->state[k] != recording[k];
+    /* Every value is four bytes: a changed one is kept whole, not only the bytes that differ. */
+    for (uint32_t k = 0; k < state_size(); k += 4) memset(b->mask + k, memcmp(b->state + k, recording + k, 4) != 0, 4);
     uint8_t* all = malloc(state_size());
     memset(all, 1, state_size());
     state_load(recording, all);

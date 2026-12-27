@@ -156,8 +156,26 @@ int main(void) {
     }
     expect(live == device_allocations, "Reset leaked the surfaces it replaced");
 
+    /* A recorded viewport comes back whole after another one shared some of its bytes. */
+    struct { uint32_t x, y, w, h; float near, far; } set = {0, 0, 64, 48, 0, 1}, got;
+    uint32_t block = 0;
+    r_set_viewport((uint32_t)(uintptr_t)&set);
+    v_BeginStateBlock(&cpu);
+    set.near = 0.25f;
+    r_set_viewport((uint32_t)(uintptr_t)&set);
+    stack[2] = (uint32_t)(uintptr_t)&block;
+    cpu.esp = (uint32_t)(uintptr_t)stack;
+    v_EndStateBlock(&cpu);
+    set.near = 0.1f;
+    r_set_viewport((uint32_t)(uintptr_t)&set);
+    stack[1] = block;
+    cpu.esp = (uint32_t)(uintptr_t)stack;
+    sb_Apply(&cpu);
+    r_get_viewport((uint32_t)(uintptr_t)&got);
+    expect(got.near == 0.25f && got.far == 1, "a state block restored part of a recorded value");
+
     if (failed) return 1;
     printf("PASS: released textures and buffers are freed once unbound, not kept by a state block, a held level, a lock "
-           "or a reference, and exactly once, even when released to zero twice; state blocks keep only what they can restore; level surfaces' private data goes with them; surfaces of their own are freed too, the device's when Reset replaces them.\n");
+           "or a reference, and exactly once, even when released to zero twice; state blocks keep only what they can restore; level surfaces' private data goes with them; surfaces of their own are freed too, the device's when Reset replaces them; recorded values come back whole.\n");
     return 0;
 }
