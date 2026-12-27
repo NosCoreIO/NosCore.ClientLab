@@ -502,7 +502,14 @@ public sealed class GameHost : IAsyncDisposable
         public async Task<long> ConnectAsync(string host, int port)
         {
             var client = new TcpClient();
-            await client.ConnectAsync(host, port).WaitAsync(TimeSpan.FromSeconds(5));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { await client.ConnectAsync(host, port, timeout.Token); }
+            catch (Exception error)
+            {
+                client.Dispose();
+                if (error is OperationCanceledException) throw new IOException($"{host}:{port} did not answer.");
+                throw;
+            }
             var connection = new Connection(client);
             // js_net_connect returns an EM_JS int and the guest stores a signed int.
             // Larger IDs are truncated (and >53-bit IDs also lose JS precision), so

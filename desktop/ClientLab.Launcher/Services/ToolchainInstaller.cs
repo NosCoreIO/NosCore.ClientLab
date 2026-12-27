@@ -52,7 +52,7 @@ public static class ToolchainInstaller
         {
             var buffer = new byte[1024 * 1024]; long done = 0; var size = response.Content.Headers.ContentLength ?? 0;
             int length;
-            while ((length = await input.ReadAsync(buffer, token)) > 0)
+            while ((length = await input.ReadOrStallAsync(buffer, token)) > 0)
             {
                 await output.WriteAsync(buffer.AsMemory(0, length), token); done += length;
                 app.Progress(size > 0 ? done / (double)size : 0);

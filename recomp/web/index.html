@@ -431,8 +431,11 @@
         let r;
         try { r = await fetch(`/net/recv?id=${id}&wait=1`, { method: 'POST' }); } catch { await sleep(100); continue; }
         if (r.status === 410 || r.status === 404) break;
-        const bytes = new Uint8Array(await r.arrayBuffer());
-        for (let off = 0; off < bytes.length;) {
+        if (!r.ok) { await sleep(100); continue; }
+        // The relay hands bytes over once, so a reply that breaks off leaves a hole: the connection is over.
+        let bytes;
+        try { bytes = new Uint8Array(await r.arrayBuffer()); } catch { break; }
+        for (let off = 0; conn.open && off < bytes.length;) {
           const written = Atomics.load(hdr, 0), free = size - (written - Atomics.load(hdr, 1));
           if (free <= 0) { await sleep(5); continue; }
           const n = Math.min(free, bytes.length - off), at = written % size, first = Math.min(n, size - at);
@@ -447,10 +450,12 @@
   }
 
   // Miles samples (hle_audio.c). Browsers only start audio after a user gesture, so the context resumes on the first
-  // click or key press; decoded buffers are cached by content.
+  // click or key press; short decoded buffers are cached by content, music is not: a decoded track takes tens of megabytes.
   let audio = null, audioDone = null;
   window.soundStats = { played: 0, undecodable: 0 };
-  const voices = new Map(), decoded = new Map();
+  const CACHED_SECONDS = 10;
+  // starting: the last play of each sample that is still being decoded. A stop, a volume change or another play can arrive meanwhile.
+  const voices = new Map(), starting = new Map(), decoded = new Map();
   function audioContext() {
     if (!audio) audio = new AudioContext();
     return audio;
@@ -462,6 +467,7 @@
     return h;
   }
   function stopVoice(id) {
+    starting.delete(id);
     const v = voices.get(id);
     if (!v) return;
     voices.delete(id);
@@ -483,7 +489,8 @@
     if (m.op === 'beep') { beep(m.kind); return; }
     if (m.op === 'stop') { stopVoice(m.id); return; }
     if (m.op === 'volume') {
-      const v = voices.get(m.id);
+      const v = voices.get(m.id), next = starting.get(m.id);
+      if (next) Object.assign(next, { volume: m.volume, pan: m.pan, rate: m.rate });
       if (v) { v.gain.gain.value = m.volume; v.panner.pan.value = m.pan * 2 - 1; v.source.playbackRate.value = m.rate; }
       return;
     }
@@ -491,9 +498,12 @@
     const key = soundKey(m.bytes);
     let buffer = decoded.get(key);
     if (!buffer) {
+      starting.set(m.id, m);
       try { buffer = await ctx.decodeAudioData(m.bytes.buffer); } catch { buffer = null; }
+      if (starting.get(m.id) !== m) return;
+      starting.delete(m.id);
       if (!buffer) { window.soundStats.undecodable++; if (audioDone) Atomics.store(audioDone, m.id, m.generation); return; }
-      decoded.set(key, buffer);
+      if (buffer.duration <= CACHED_SECONDS) decoded.set(key, buffer);
     }
     const source = ctx.createBufferSource(), gain = ctx.createGain(), panner = ctx.createStereoPanner();
     source.buffer = buffer;
