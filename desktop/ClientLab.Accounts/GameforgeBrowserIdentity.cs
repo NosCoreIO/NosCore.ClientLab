@@ -22,6 +22,7 @@ public sealed class GameforgeBrowserIdentity : IGameforgeIdentity, IGameforgeVer
     private readonly string authority;
     private readonly string origin;
     private readonly string? storageFile;
+    private CancellationTokenSource? waitingPage;
     private readonly JsonObject initialStorage;
     public string Url { get; }
     public string InstallationId { get; }
@@ -110,8 +111,13 @@ public sealed class GameforgeBrowserIdentity : IGameforgeIdentity, IGameforgeVer
             }
             if (route == "next" && request.HttpMethod == "GET")
             {
-                var job = await jobs.Reader.ReadAsync(stopped.Token);
-                await ReplyAsync(context, job); return;
+                // A reloaded page leaves its old request waiting here, where it would swallow the next job.
+                using var waiting = CancellationTokenSource.CreateLinkedTokenSource(stopped.Token);
+                var replaced = Interlocked.Exchange(ref waitingPage, waiting);
+                try { replaced?.Cancel(); } catch (ObjectDisposedException) { }
+                try { await ReplyAsync(context, await jobs.Reader.ReadAsync(waiting.Token)); }
+                finally { Interlocked.CompareExchange(ref waitingPage, null, waiting); }
+                return;
             }
             if (request.HttpMethod != "POST" || request.ContentLength64 is < 0 or > 32768)
             { context.Response.StatusCode = 400; return; }
@@ -133,11 +139,7 @@ public sealed class GameforgeBrowserIdentity : IGameforgeIdentity, IGameforgeVer
                 if (storageFile is not null && data["storage"] is JsonObject storage)
                 {
                     var saved = FilterStorage(storage);
-                    if (saved.Count == 2)
-                    {
-                        var temporary = storageFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                        File.WriteAllText(temporary, saved.ToJsonString()); File.Move(temporary, storageFile, overwrite: true);
-                    }
+                    if (saved.Count == 2) SaveStorage(storageFile, saved);
                 }
                 if (data["blackbox"]?.GetValue<string>() is { } blackbox && blackbox.StartsWith("tra:", StringComparison.Ordinal)) completion.TrySetResult(blackbox);
                 else completion.TrySetException(new InvalidOperationException("Gameforge's identity script did not complete. Please retry sign-in."));
@@ -196,6 +198,15 @@ public sealed class GameforgeBrowserIdentity : IGameforgeIdentity, IGameforgeVer
         </script>
         <script src="https://gameforge.com/tra/game1.js" onload="start().catch(()=>send('error',{}))" onerror="send('error',{})"></script>
         """;
+
+    // A state file that cannot be written costs the next start its rotation, not this sign-in.
+    private static void SaveStorage(string file, JsonObject storage)
+    {
+        var temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try { File.WriteAllText(temporary, storage.ToJsonString()); File.Move(temporary, file, overwrite: true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { try { File.Delete(temporary); } catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { } }
+    }
 
     private static JsonObject FilterStorage(JsonObject storage)
     {

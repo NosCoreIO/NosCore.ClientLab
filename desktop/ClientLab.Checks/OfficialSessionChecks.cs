@@ -17,13 +17,15 @@ internal static class OfficialSessionChecks
         var guid = "12345678-9abc-def0-1234-56789abcdef0";
         var framed = FrameV10(key, Encoding.ASCII.GetBytes(guid));
 
-        Check(GameforgeOfficialClientSession.DecryptCookieV10(framed, key) == guid, "A framed v10 cookie did not decrypt back to the original token.");
+        Check(GameforgeOfficialClientSession.DecryptCookieV10(framed, key, host) == guid, "A framed v10 cookie did not decrypt back to the original token.");
+        var hashed = FrameV10(key, [.. SHA256.HashData(Encoding.UTF8.GetBytes(host)), .. Encoding.ASCII.GetBytes(guid)]);
+        Check(GameforgeOfficialClientSession.DecryptCookieV10(hashed, key, host) == guid, "The host hash Chromium 130 puts before the value was read as part of the token.");
         var tampered = (byte[])framed.Clone();
         tampered[^1] ^= 0xff;
-        Check(GameforgeOfficialClientSession.DecryptCookieV10(tampered, key) is null, "A tampered GCM tag was accepted.");
-        Check(GameforgeOfficialClientSession.DecryptCookieV10(framed[..10], key) is null, "A truncated v10 value was accepted.");
-        Check(GameforgeOfficialClientSession.DecryptCookieV10(framed, RandomNumberGenerator.GetBytes(32)) is null, "A v10 value decrypted under the wrong key.");
-        Check(GameforgeOfficialClientSession.DecryptCookieV10(Encoding.ASCII.GetBytes("v11").Concat(framed[3..]).ToArray(), key) is null, "A non-v10 prefix was accepted.");
+        Check(GameforgeOfficialClientSession.DecryptCookieV10(tampered, key, host) is null, "A tampered GCM tag was accepted.");
+        Check(GameforgeOfficialClientSession.DecryptCookieV10(framed[..10], key, host) is null, "A truncated v10 value was accepted.");
+        Check(GameforgeOfficialClientSession.DecryptCookieV10(framed, RandomNumberGenerator.GetBytes(32), host) is null, "A v10 value decrypted under the wrong key.");
+        Check(GameforgeOfficialClientSession.DecryptCookieV10(Encoding.ASCII.GetBytes("v11").Concat(framed[3..]).ToArray(), key, host) is null, "A non-v10 prefix was accepted.");
 
         var decoy1 = RandomNumberGenerator.GetBytes(40);
         var decoy2 = RandomNumberGenerator.GetBytes(48);
@@ -31,7 +33,7 @@ internal static class OfficialSessionChecks
 
         var found = GameforgeOfficialClientSession.FindCookie(database, host, "gf-token-production");
         Check(found is not null && found.SequenceEqual(framed), "FindCookie did not return the target cookie's encrypted value.");
-        Check(GameforgeOfficialClientSession.DecryptCookieV10(found!, key) == guid, "The cookie read back from the database did not decrypt to the token.");
+        Check(GameforgeOfficialClientSession.DecryptCookieV10(found!, key, host) == guid, "The cookie read back from the database did not decrypt to the token.");
         Check(GameforgeOfficialClientSession.FindCookie(database, host, "missing-cookie") is null, "FindCookie matched a name that is not present.");
         Check(GameforgeOfficialClientSession.FindCookie(database, "missing.example.com", "gf-token-production") is null, "FindCookie matched a host that is not present.");
         Check(GameforgeOfficialClientSession.FindCookie([1, 2, 3], host, "gf-token-production") is null, "FindCookie accepted bytes that are not a SQLite file.");

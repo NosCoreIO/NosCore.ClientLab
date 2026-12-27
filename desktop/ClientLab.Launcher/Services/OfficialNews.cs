@@ -26,7 +26,8 @@ public static class OfficialNews
                 xml = await http.GetStringAsync(Feed);
                 var entries = Parse(xml); // Validate before replacing the offline cache.
                 Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
-                await File.WriteAllTextAsync(cache, xml);
+                var temporary = cache + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                await File.WriteAllTextAsync(temporary, xml); File.Move(temporary, cache, overwrite: true);
                 return entries;
             }
         }

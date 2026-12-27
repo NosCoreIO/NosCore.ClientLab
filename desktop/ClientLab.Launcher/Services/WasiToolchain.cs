@@ -87,7 +87,7 @@ public sealed class WasiToolchain : IDisposable
                 await using (var output = File.Create(archive))
                 {
                     var buffer = new byte[1 << 20]; long done = 0; int length;
-                    while ((length = await input.ReadAsync(buffer, token)) > 0)
+                    while ((length = await input.ReadOrStallAsync(buffer, token)) > 0)
                     {
                         hash.AppendData(buffer, 0, length);
                         await output.WriteAsync(buffer.AsMemory(0, length), token);

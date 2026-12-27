@@ -1,6 +1,7 @@
 using System.Security;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
@@ -28,7 +29,7 @@ public static class GameforgeOfficialClientSession
         if (!OperatingSystem.IsWindows()) return null;
         try { return TryReadTokenCore(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException
-            or FormatException or SecurityException or NotSupportedException) { return null; }
+            or FormatException or SecurityException or NotSupportedException or JsonException or InvalidOperationException) { return null; }
     }
 
     private static string? TryReadTokenCore()
@@ -55,7 +56,7 @@ public static class GameforgeOfficialClientSession
         var encrypted = FindCookie(ReadShared(cookieFile.FullName), CookieHost, CookieName);
         if (encrypted is null) return null;
 
-        var token = DecryptCookieV10(encrypted, aesKey);
+        var token = DecryptCookieV10(encrypted, aesKey, CookieHost);
         return token is not null && TokenShape.IsMatch(token) ? token : null;
     }
 
@@ -74,9 +75,10 @@ public static class GameforgeOfficialClientSession
 
     /// <summary>
     /// Parses a Chromium "v10" <c>encrypted_value</c> (ASCII "v10" + 12-byte GCM nonce + ciphertext + 16-byte GCM tag)
-    /// with AES-256-GCM and returns the plaintext as ASCII, or null on any format or authentication failure.
+    /// with AES-256-GCM and returns the plaintext as ASCII, or null on any format or authentication failure. Chromium 130
+    /// and later put the SHA-256 of the cookie's host before the value.
     /// </summary>
-    public static string? DecryptCookieV10(byte[] encryptedValue, byte[] aesKey)
+    public static string? DecryptCookieV10(byte[] encryptedValue, byte[] aesKey, string host)
     {
         if (encryptedValue is null || aesKey is null || aesKey.Length != 32) return null;
         const int prefix = 3, nonceLength = 12, tagLength = 16;
@@ -93,7 +95,8 @@ public static class GameforgeOfficialClientSession
             gcm.Decrypt(nonce, ciphertext, tag, plaintext);
         }
         catch (Exception error) when (error is CryptographicException or ArgumentException) { return null; }
-        return Encoding.ASCII.GetString(plaintext);
+        var hostHash = SHA256.HashData(Encoding.UTF8.GetBytes(host));
+        return Encoding.ASCII.GetString(plaintext.AsSpan().StartsWith(hostHash) ? plaintext.AsSpan(hostHash.Length) : plaintext);
     }
 
     /// <summary>

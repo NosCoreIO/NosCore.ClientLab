@@ -98,6 +98,7 @@ public sealed class GameforgeSignIn : IDisposable
         // Gameforge refuses launch codes to an account that has never been started from its own client.
         if (((error.Body as JsonObject)?["error"] as JsonObject)?["message"]?.ToString() == "Not allowed to create code")
             return "Gameforge would not start the game for this account yet. Launch NosTale once from the official Gameforge Client with this account, then try again.";
+        if (error.Status is 401 or 403 && error.Types.Any(type => type.Contains("OTP"))) return GameforgeAuthentication.OtpRefused;
         return (error.Status, error.Operation) switch
         {
             (429, _) => "Gameforge has seen too many sign-in attempts. Wait a few minutes, then try again.",
