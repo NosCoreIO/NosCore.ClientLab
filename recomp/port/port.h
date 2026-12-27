@@ -69,6 +69,8 @@ int port_file_fd(uint32_t handle);
 extern uint32_t port_frames;
 extern double port_prof_net;
 double port_now_ms(void);
+uint8_t port_ansi_lower(uint8_t b);
+uint8_t port_ansi_upper(uint8_t b);
 /* The emulated display: one monitor whose mode ChangeDisplaySettings picks from a fixed list. */
 extern uint32_t port_screen_w, port_screen_h;
 #define PORT_TASKBAR_H 40
@@ -108,6 +110,9 @@ void hle_window_set_menu(CPU* c, uint32_t hwnd, uint32_t menu);
 uint32_t hle_send(CPU* c, uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp);
 void hle_post(uint32_t hwnd, uint32_t msg, uint32_t wp, uint32_t lp);
 void hle_screen_to_page(int* x, int* y);
+int port_ansi_code_page(void);
+uint16_t port_ansi_to_wide(uint8_t b);
+uint8_t port_wide_to_ansi(uint16_t w);
 int hle_modal(CPU* c, const char* kind, const char* json);
 size_t hle_json_str(char* out, size_t cap, const char* s);
 uint32_t hle_atom_add(const char* name);

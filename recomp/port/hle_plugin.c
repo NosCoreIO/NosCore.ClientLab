@@ -43,7 +43,7 @@ EMSCRIPTEN_KEEPALIVE uint32_t plugin_string(uint32_t length) {
     if (length > 65536) return 0;
     uint32_t raw = guest_alloc(12 + length + 1, 16);
     if (!raw) return 0;
-    M16(raw) = 1252;
+    M16(raw) = (uint16_t)port_ansi_code_page();
     M16(raw + 2) = 1;
     M32(raw + 4) = 0xffffffffu;
     M32(raw + 8) = length;

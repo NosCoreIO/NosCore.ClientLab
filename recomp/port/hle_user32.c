@@ -2244,7 +2244,7 @@ static void pump_input(CPU* c) {
         case IN_CHAR:
             for (int k = qn - 1; k >= 0; k--)
                 if (queue[k].msg == WM_KEYDOWN || queue[k].msg == WM_SYSKEYDOWN) {
-                    if (!queue[k].ch) queue[k].ch = (uint32_t)e[1];
+                    if (!queue[k].ch) queue[k].ch = port_wide_to_ansi((uint16_t)e[1]);
                     break;
                 }
             break;
@@ -2472,7 +2472,7 @@ size_t hle_json_str(char* out, size_t cap, const char* s) {
     out[n++] = '"';
     for (const uint8_t* p = (const uint8_t*)s; *p && n + 8 < cap; p++) {
         if (*p == '"' || *p == '\\') { out[n++] = '\\'; out[n++] = (char)*p; }
-        else if (*p < 0x20 || *p >= 0x7f) n += (size_t)snprintf(out + n, cap - n, "\\u%04x", *p);
+        else if (*p < 0x20 || *p >= 0x7f) n += (size_t)snprintf(out + n, cap - n, "\\u%04x", port_ansi_to_wide(*p));
         else out[n++] = (char)*p;
     }
     out[n++] = '"';
@@ -2710,18 +2710,25 @@ static void u_CharNextA(CPU* c) { RET(M8(ARG(0)) ? ARG(0) + 1 : ARG(0)); }
 static void u_CharPrevA(CPU* c) { RET(ARG(1) > ARG(0) ? ARG(1) - 1 : ARG(0)); }
 static void u_CharLowerA(CPU* c) {
     uint32_t p = ARG(0);
-    if (p < 0x10000) { RET(tolower((int)p)); return; }
-    for (uint32_t k = p; M8(k); k++) M8(k) = (uint8_t)tolower(M8(k));
+    if (p < 0x10000) { RET(port_ansi_lower((uint8_t)p)); return; }
+    for (uint32_t k = p; M8(k); k++) M8(k) = port_ansi_lower(M8(k));
     RET(p);
 }
 static void u_CharUpperA(CPU* c) {
     uint32_t p = ARG(0);
-    if (p < 0x10000) { RET(toupper((int)p)); return; }
-    for (uint32_t k = p; M8(k); k++) M8(k) = (uint8_t)toupper(M8(k));
+    if (p < 0x10000) { RET(port_ansi_upper((uint8_t)p)); return; }
+    for (uint32_t k = p; M8(k); k++) M8(k) = port_ansi_upper(M8(k));
     RET(p);
 }
-static void u_CharLowerBuffA(CPU* c) { for (uint32_t k = 0; k < ARG(1); k++) M8(ARG(0) + k) = (uint8_t)tolower(M8(ARG(0) + k)); RET(ARG(1)); }
-static void u_CharUpperBuffA(CPU* c) { for (uint32_t k = 0; k < ARG(1); k++) M8(ARG(0) + k) = (uint8_t)toupper(M8(ARG(0) + k)); RET(ARG(1)); }
+static void u_CharLowerBuffA(CPU* c) { for (uint32_t k = 0; k < ARG(1); k++) M8(ARG(0) + k) = port_ansi_lower(M8(ARG(0) + k)); RET(ARG(1)); }
+static void u_CharUpperBuffA(CPU* c) { for (uint32_t k = 0; k < ARG(1); k++) M8(ARG(0) + k) = port_ansi_upper(M8(ARG(0) + k)); RET(ARG(1)); }
+static void u_CharLowerBuffW(CPU* c) {
+    for (uint32_t k = 0; k < ARG(1); k++) {
+        uint16_t* ch = (uint16_t*)GPTR(ARG(0) + 2 * k);
+        *ch = (uint16_t)towlower(*ch);
+    }
+    RET(ARG(1));
+}
 static void u_CharUpperBuffW(CPU* c) {
     for (uint32_t k = 0; k < ARG(1); k++) {
         uint16_t* ch = (uint16_t*)GPTR(ARG(0) + 2 * k);
@@ -2837,7 +2844,7 @@ static const Hle user32[] = {
     U(GetKeyNameTextA, 3), U(keybd_event, 4), U(GetCursorPos, 1), U(SetCursorPos, 2), U(GetDoubleClickTime, 0),
     U(GetCaretBlinkTime, 0), U(EqualRect, 2), U(IsRectEmpty, 1), U(IntersectRect, 3), U(UnionRect, 3),
     U(CharNextA, 1), U(CharPrevA, 2), U(CharLowerA, 1), U(CharUpperA, 1), U(CharLowerBuffA, 2),
-    U(CharUpperBuffA, 2), U(CharUpperBuffW, 2), U(OemToCharA, 2), U(CharToOemA, 2), U(IsCharAlphaA, 1),
+    U(CharUpperBuffA, 2), U(CharLowerBuffW, 2), U(CharUpperBuffW, 2), U(OemToCharA, 2), U(CharToOemA, 2), U(IsCharAlphaA, 1),
     U(IsCharAlphaNumericA, 1), {"user32.dll", "wsprintfA", CDECL_ARGS, u_wsprintfA},
     {"kernel32.dll", "GlobalAddAtomA", 1, k_GlobalAddAtomA}, {"kernel32.dll", "GlobalDeleteAtom", 1, k_GlobalDeleteAtom},
     {"kernel32.dll", "GlobalFindAtomA", 1, k_GlobalFindAtomA}, {"kernel32.dll", "GlobalGetAtomNameA", 3, k_GlobalGetAtomNameA},

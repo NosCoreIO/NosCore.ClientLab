@@ -15,7 +15,7 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
   const head = new Int32Array(self.controlBuf, 0, 4);
   const body = new Uint8Array(self.controlBuf, 16);
   const encoder = new TextEncoder(), utf8 = new TextDecoder();
-  const ansi = new TextDecoder('windows-1252');
+  const ansi = new TextDecoder(`windows-${self.ansiCodePage || 1252}`);
 
   // ---- guest memory (identity-mapped into the wasm heap) ----
   let view = null;

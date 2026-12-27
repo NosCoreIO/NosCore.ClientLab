@@ -518,7 +518,7 @@
       voices.delete(m.id);
       if (audioDone) Atomics.store(audioDone, m.id, m.generation);
     };
-    if (left > 0) { source.loop = true; setTimeout(() => { source.loop = false; }, buffer.duration * 1000 * left / m.rate); }
+    if (left > 0) { source.loop = true; setTimeout(() => { source.loop = false; }, buffer.duration * 1000 * (left + 0.5) / m.rate); }
     voices.set(m.id, { source, gain, panner });
     window.soundStats.played++;
     source.start();

@@ -123,6 +123,6 @@ public enum InputKind
     KeyDown,
     /// <summary>A key went up (virtual-key code).</summary>
     KeyUp,
-    /// <summary>A typed character (as TranslateMessage would post it).</summary>
+    /// <summary>A typed character (its UTF-16 code; the client receives it in its language's code page).</summary>
     Char,
 }
