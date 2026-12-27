@@ -110,11 +110,28 @@ self.onmessage = (e) => {
 const whenRenderer = (start) => { if (renderer === true) start(); else renderer = start; };
 
 // Game files are fetched on demand in 256 KB chunks with synchronous range requests (the worker never yields, so it
-// cannot wait on anything asynchronous), and each chunk is kept once read. The client reads its archives at scattered
+// cannot wait on anything asynchronous), and the chunks read last are kept, up to KEPT_BYTES of them: the archives take
+// gigabytes, and a session that visits many maps reads its way through them. The client reads its archives at scattered
 // offsets, a sprite here and a texture there, so chunks are small; reads copy whole slices. One request covers every
 // missing chunk a read needs, and a file being read front to back (a map, the music) is fetched two chunks ahead, so a
 // request's fixed cost is paid once rather than per chunk. Every range stays in the browser's cache across reloads.
-const CHUNK = 256 * 1024, AHEAD = 2;
+const CHUNK = 256 * 1024, AHEAD = 2, KEPT_BYTES = 256 << 20;
+// Every kept chunk, the one read longest ago first.
+const kept = new Set();
+let keptBytes = 0;
+self.gameFileBytes = () => keptBytes;
+
+function keep(game, n, bytes) {
+  const chunk = { game, n, bytes };
+  game.chunks.set(n, chunk);
+  kept.add(chunk);
+  keptBytes += bytes.length;
+}
+function drop(chunk) {
+  chunk.game.chunks.delete(chunk.n);
+  kept.delete(chunk);
+  keptBytes -= chunk.bytes.length;
+}
 
 function fetchRange(url, from, to) {
   const xhr = new XMLHttpRequest();
@@ -138,7 +155,8 @@ function loadChunks(game, first, last, sequential) {
     let end = n;
     while (end < last && !game.chunks.has(end + 1)) end++;
     const bytes = fetchRange(game.url, n * CHUNK, Math.min((end + 1) * CHUNK, game.size) - 1);
-    for (let k = n; k <= end; k++) game.chunks.set(k, bytes.subarray((k - n) * CHUNK, (k - n + 1) * CHUNK));
+    // A copy each, because a view would hold on to the whole request after the other chunks are dropped.
+    for (let k = n; k <= end; k++) keep(game, k, n === end ? bytes : bytes.slice((k - n) * CHUNK, (k - n + 1) * CHUNK));
     n = end + 1;
   }
 }
@@ -150,9 +168,16 @@ function gameRead(game, buffer, offset, length, position) {
   game.end = position + size;
   for (let done = 0; done < size;) {
     const at = position + done, chunk = game.chunks.get(Math.floor(at / CHUNK)), from = at % CHUNK;
-    const take = Math.min(chunk.length - from, size - done);
-    buffer.set(chunk.subarray(from, from + take), offset + done);
+    const take = Math.min(chunk.bytes.length - from, size - done);
+    buffer.set(chunk.bytes.subarray(from, from + take), offset + done);
     done += take;
+    kept.delete(chunk);
+    kept.add(chunk);
+  }
+  // Only once the read is copied: it may be larger than what is kept.
+  for (const chunk of kept) {
+    if (keptBytes <= KEPT_BYTES) break;
+    drop(chunk);
   }
   return size;
 }
@@ -168,6 +193,7 @@ function mountGameFile(FS, dir, name, url, size) {
     if (!n.game) return;
     const data = new Uint8Array(n.game.size);
     gameRead(n.game, data, 0, n.game.size, 0);
+    for (const chunk of [...n.game.chunks.values()]) drop(chunk);
     n.game = null;
     n.contents = data;
     n.usedBytes = data.length;

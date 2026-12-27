@@ -1005,6 +1005,8 @@ const TOOLS = [
       const lines = (await logText()).split('\n').slice(-(a.lines || 50));
       return json([...lines, ...browserErrors.slice(-20).map((e) => `browser ${e}`)].join('\n'));
     } },
+  { name: 'client_memory', description: 'What the running game holds, in bytes: the size of its heap, what is allocated and free in it, and the parts of the game files kept. For watching a long session.',
+    inputSchema: obj(), run: () => control({ op: 'memory' }).then(json) },
   { name: 'read_memory', description: 'Read client memory (for finding new structures).',
     inputSchema: obj({ address: { type: 'integer' }, length: { type: 'integer' } }, ['address', 'length']),
     run: async (a) => json(Buffer.from((await control({ op: 'read', address: a.address, length: a.length })).bytes).toString('hex')) },
