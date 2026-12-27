@@ -992,9 +992,20 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     return { vnum, name: pick.name, learnable: pick.learnable, dialogs: dialogs() };
   }
 
+  // What the game holds, for watching a long session: the wasm heap (its size, what is allocated in it and what is
+  // free) and the parts of the game files kept (worker.js). mallinfo writes ten ints: uordblks is the eighth.
+  function memory() {
+    const at = wasmExports.malloc(40);
+    wasmExports.mallinfo(at);
+    const [used, free] = [u32(at + 28), u32(at + 32)];
+    wasmExports.free(at);
+    return { heap: HEAPU8.length, used, free, files: self.gameFileBytes?.() ?? 0 };
+  }
+
   // ---- requests ----
   function serve(req) {
     switch (req.op) {
+      case 'memory': return memory();
       case 'state': return state(req);
       case 'grid': return grid();
       case 'portals': return portals();

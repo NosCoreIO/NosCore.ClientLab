@@ -228,6 +228,7 @@ The game reads one key or button change per frame, and a software-rendered clien
 frames per second, so typed text reaches it seconds after Playwright sends it. `click`, `drag`, `press_key` and
 `type_text` return once the game has read all of their input (and say how long that took when it was over a second), so
 a screenshot or state read right after them shows the result. `client_state` reports the frames shown per second as `fps`.
+`client_memory` reports what the running game holds: its heap and the parts of the game files it keeps in memory.
 
 The client starts in the language of `region` in the page URL (it passes `gf <region>` to the client): 0 English, 1
 German, 2 French, 3 Italian, 4 Polish, 5 Spanish, 7 Czech, 8 Turkish (6 is Russian,

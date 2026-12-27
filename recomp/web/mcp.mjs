@@ -31,7 +31,7 @@ const defaults = { url: arg('--url', 'http://127.0.0.1:8090/'), params: arg('--p
   slot: (arg('--slot', process.env.CLIENTLAB_SLOT || '') || null)?.split(',').map(Number) };
 defaults.guard = arg('--guard', process.env.CLIENTLAB_GUARD || (defaults.log ? `${defaults.log}.guard.json` : ''));
 // Reads (state, screenshots, memory) are left out of the action log.
-const QUIET = new Set(['client_state', 'skills', 'inventory', 'map_grid', 'dialogs', 'screenshot', 'before_after', 'client_log', 'read_memory',
+const QUIET = new Set(['client_state', 'skills', 'inventory', 'map_grid', 'dialogs', 'screenshot', 'before_after', 'client_log', 'client_memory', 'read_memory',
   'find_signature', 'client_api', 'packets', 'wait_for', 'portals', 'quests', 'parcels', 'shop']);
 function logAction(name, args, content, error) {
   if (!defaults.log || QUIET.has(name)) return;
@@ -1005,6 +1005,8 @@ const TOOLS = [
       const lines = (await logText()).split('\n').slice(-(a.lines || 50));
       return json([...lines, ...browserErrors.slice(-20).map((e) => `browser ${e}`)].join('\n'));
     } },
+  { name: 'client_memory', description: 'What the running game holds, in bytes: the size of its heap, what is allocated and free in it, and the parts of the game files kept. For watching a long session.',
+    inputSchema: obj(), run: () => control({ op: 'memory' }).then(json) },
   { name: 'read_memory', description: 'Read client memory (for finding new structures).',
     inputSchema: obj({ address: { type: 'integer' }, length: { type: 'integer' } }, ['address', 'length']),
     run: async (a) => json(Buffer.from((await control({ op: 'read', address: a.address, length: a.length })).bytes).toString('hex')) },
