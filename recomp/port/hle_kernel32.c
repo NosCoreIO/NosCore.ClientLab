@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <wctype.h>
 
 #define RET(v) (c->eax = (uint32_t)(v))
 #ifndef O_BINARY
@@ -180,6 +181,14 @@ uint8_t port_wide_to_ansi(uint16_t w) {
     return '?';
 }
 
+/* A letter whose other case the code page lacks (the micro sign) stays as it is. */
+static uint8_t change_case(uint8_t b, wint_t (*change)(wint_t)) {
+    uint8_t changed = port_wide_to_ansi((uint16_t)change(port_ansi_to_wide(b)));
+    return changed == '?' ? b : changed;
+}
+uint8_t port_ansi_lower(uint8_t b) { return change_case(b, towlower); }
+uint8_t port_ansi_upper(uint8_t b) { return change_case(b, towupper); }
+
 static void k_MultiByteToWideChar(CPU* c) {
     uint32_t src = ARG(2), srclen = ARG(3), dst = ARG(4), dstlen = ARG(5), n, k;
     n = (int32_t)srclen < 0 ? (uint32_t)strlen(GSTR(src)) + 1 : srclen;
@@ -196,6 +205,21 @@ static void k_WideCharToMultiByte(CPU* c) {
     if (!dstlen) { RET(n); return; }
     if (n > dstlen) n = dstlen;
     for (k = 0; k < n; k++) M8(dst + k) = port_wide_to_ansi(M16(src + 2 * k));
+    RET(n);
+}
+
+/* The client's item search boxes compare names in lower case, which they get from here. */
+enum { LCMAP_LOWERCASE = 0x100, LCMAP_UPPERCASE = 0x200 };
+static void k_LCMapStringW(CPU* c) {
+    uint32_t flags = ARG(1), src = ARG(2), srclen = ARG(3), dst = ARG(4), dstlen = ARG(5), n = 0, k;
+    if ((int32_t)srclen < 0) { while (M16(src + 2 * n)) n++; n++; }
+    else n = srclen;
+    if (!dstlen) { RET(n); return; }
+    if (n > dstlen) { set_last_error(122); RET(0); return; }
+    for (k = 0; k < n; k++) {
+        uint16_t w = M16(src + 2 * k);
+        M16(dst + 2 * k) = (uint16_t)(flags & LCMAP_LOWERCASE ? towlower(w) : flags & LCMAP_UPPERCASE ? towupper(w) : w);
+    }
     RET(n);
 }
 
@@ -541,12 +565,14 @@ static void k_QueryPerformanceCounter(CPU* c) {
     RET(1);
 }
 static void fill_systemtime(uint32_t p, int local) {
-    time_t t = time(0);
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    time_t t = now.tv_sec;
     struct tm tm;
     if (local) localtime_r(&t, &tm); else gmtime_r(&t, &tm);
     M16(p) = (uint16_t)(tm.tm_year + 1900); M16(p + 2) = (uint16_t)(tm.tm_mon + 1); M16(p + 4) = (uint16_t)tm.tm_wday;
     M16(p + 6) = (uint16_t)tm.tm_mday; M16(p + 8) = (uint16_t)tm.tm_hour; M16(p + 10) = (uint16_t)tm.tm_min;
-    M16(p + 12) = (uint16_t)tm.tm_sec; M16(p + 14) = 0;
+    M16(p + 12) = (uint16_t)tm.tm_sec; M16(p + 14) = (uint16_t)(now.tv_nsec / 1000000);
 }
 static void k_GetLocalTime(CPU* c) { fill_systemtime(ARG(0), 1); }
 static void k_GetSystemTime(CPU* c) { fill_systemtime(ARG(0), 0); }
@@ -755,7 +781,7 @@ static void u_LoadStringA(CPU* c) {
     if (!p || !max) { RET(0); return; }
     for (k = 0; k < id % 16; k++) p += 2 + 2u * M16(p);
     uint32_t len = M16(p), n = len < max - 1 ? len : max - 1;
-    for (k = 0; k < n; k++) M8(buf + k) = (uint8_t)M16(p + 2 + 2 * k);
+    for (k = 0; k < n; k++) M8(buf + k) = port_wide_to_ansi(M16(p + 2 + 2 * k));
     M8(buf + n) = 0;
     RET(n);
 }
@@ -882,6 +908,7 @@ static const Hle kernel32[] = {
     {"kernel32.dll", "lstrcmpiA", 2, k_lstrcmpiA},
     {"kernel32.dll", "MultiByteToWideChar", 6, k_MultiByteToWideChar},
     {"kernel32.dll", "WideCharToMultiByte", 8, k_WideCharToMultiByte},
+    {"kernel32.dll", "LCMapStringW", 6, k_LCMapStringW},
     {"kernel32.dll", "GetLocaleInfoA", 4, k_GetLocaleInfoA},
     {"kernel32.dll", "GetThreadLocale", 0, k_GetThreadLocale},
     {"kernel32.dll", "GetUserDefaultLCID", 0, k_GetUserDefaultLCID},

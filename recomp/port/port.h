@@ -69,6 +69,8 @@ int port_file_fd(uint32_t handle);
 extern uint32_t port_frames;
 extern double port_prof_net;
 double port_now_ms(void);
+uint8_t port_ansi_lower(uint8_t b);
+uint8_t port_ansi_upper(uint8_t b);
 /* The emulated display: one monitor whose mode ChangeDisplaySettings picks from a fixed list. */
 extern uint32_t port_screen_w, port_screen_h;
 #define PORT_TASKBAR_H 40

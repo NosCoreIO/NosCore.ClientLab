@@ -12,16 +12,14 @@ static void r_zero(CPU* c) { RET(0); }
 
 /* ---- strings and formatting ---- */
 
+/* As Windows orders words: letters by themselves first, a small letter before its capital only between equals. */
 static void k_CompareStringA(CPU* c) {
     const char *a = GSTR(ARG(2)), *b = GSTR(ARG(4));
     int la = (int32_t)ARG(3) < 0 ? (int)strlen(a) : (int)ARG(3), lb = (int32_t)ARG(5) < 0 ? (int)strlen(b) : (int)ARG(5);
     int icase = ARG(1) & 1, n = la < lb ? la : lb, r = 0;
-    for (int k = 0; k < n && !r; k++) {
-        int x = (unsigned char)a[k], y = (unsigned char)b[k];
-        if (icase) { x = tolower(x); y = tolower(y); }
-        r = x - y;
-    }
+    for (int k = 0; k < n && !r; k++) r = port_ansi_lower((uint8_t)a[k]) - port_ansi_lower((uint8_t)b[k]);
     if (!r) r = la - lb;
+    for (int k = 0; k < n && !r && !icase; k++) r = (uint8_t)b[k] - (uint8_t)a[k];
     RET(r < 0 ? 1 : r > 0 ? 3 : 2);
 }
 static void k_FormatMessageA(CPU* c) {
@@ -142,7 +140,7 @@ static void k_MapViewOfFile(CPU* c) {
     }
     RET(p);
 }
-static void k_UnmapViewOfFile(CPU* c) { RET(1); }
+static void k_UnmapViewOfFile(CPU* c) { if (ARG(0)) guest_free(ARG(0)); RET(1); }
 
 /* ---- user32/gdi32 odds and ends ---- */
 
