@@ -53,7 +53,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
             if (!settings.ContainsKey(key)) settings[key] = "";
         settings["provider"] ??= "gameforge";
         settings["use_official_session"] ??= "false";
-        settings["private_auth_url"] ??= "https://127.0.0.1:7001";
+        settings["private_auth_url"] ??= ServeOptions.DefaultAuthUrl;
         settings["private_server_host"] ??= "";
         settings["private_port_remap"] ??= "";
         settings["packet_logger"] ??= "false";

@@ -144,7 +144,7 @@ public sealed record ServeOptions
             // A fresh code per page load, like the NosCore launcher: codes are single-use.
             code = async cancel =>
             {
-                try { return await PrivateServerAuthentication.SignInAsync(AuthUrl, user, Password!); }
+                try { return await (await PrivateServerSession.SignInAsync(AuthUrl, user, Password!)).RequestLaunchCodeAsync(); }
                 // An HTTP timeout is an OperationCanceledException too; only the host shutting down goes unreported.
                 catch (Exception error) when (!cancel.IsCancellationRequested)
                 {
@@ -158,9 +158,9 @@ public sealed record ServeOptions
 
     private static string SignInFailure(Exception error) => error switch
     {
-        HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError } =>
-            $"nothing answers there ({error.Message}). A local NosCore web API listens on {DefaultAuthUrl}; pass --auth-url if yours is elsewhere.",
-        TaskCanceledException => "the server did not answer within 15 seconds.",
+        { InnerException: HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError } failed } =>
+            $"nothing answers there ({failed.Message}). A local NosCore web API listens on {DefaultAuthUrl}; pass --auth-url if yours is elsewhere.",
+        PrivateServerSession.CodeNeededException => error.Message + " Sign in with the launcher, or pass a launch code with --auth-code.",
         _ => error.Message,
     };
 }

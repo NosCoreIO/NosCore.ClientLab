@@ -62,6 +62,9 @@ public sealed class GameHost : IAsyncDisposable
         clientExe = Path.GetFullPath(active["executable"]!.GetValue<string>());
         provider = settings["provider"]?.GetValue<string>() ?? "gameforge";
         privateServerHost = settings["private_server_host"]?.GetValue<string>() ?? "";
+        // The client's own login address is the official server's: a NosCore account plays where it signs in.
+        if (privateServerHost.Length == 0 && Uri.TryCreate(settings["private_auth_url"]?.GetValue<string>(), UriKind.Absolute, out var signInUrl))
+            privateServerHost = signInUrl.Host;
         foreach (var mapping in (settings["private_port_remap"]?.GetValue<string>() ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var pair = mapping.Split('=');

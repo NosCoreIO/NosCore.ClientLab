@@ -130,10 +130,12 @@ public partial class MainViewModel : ObservableObject
         await gameOptionsSave;
         if (gameOptionsSaveError is not null) throw new IOException("Game preferences could not be saved. Retry the setting before launching.", gameOptionsSaveError);
     }
-    [ObservableProperty] private string privateAuthUrl = "https://127.0.0.1:7001";
+    [ObservableProperty] private string privateAuthUrl = ServeOptions.DefaultAuthUrl;
     [ObservableProperty] private string privateServerHost = "";
     [ObservableProperty] private string privatePortRemap = "";
     private string? privatePassword;
+    private PrivateServerSession? privateSession;
+    private bool privateCodeNeeded;
     public string AccountLabel => UseGameforge ? "Email address" : "Account name";
 
     public string Device => OperatingSystem.IsWindows() ? "Windows" : OperatingSystem.IsMacOS() ? "macOS" : "Linux";
@@ -432,14 +434,8 @@ public partial class MainViewModel : ObservableObject
                 throw new InvalidOperationException("Enter your account and password to continue.");
             if (!UseGameforge)
             {
-                SignInBusy = true;
-                try
-                {
-                    await PrivateServerAuthentication.SignInAsync(PrivateAuthUrl, SignInEmail, SignInPassword);
-                    await SaveCredentialsAsync(SignInEmail.Trim(), SignInPassword);
-                    privatePassword = SignInPassword; SignInPassword = ""; SignedInAs = SignInEmail;
-                }
-                finally { SignInBusy = false; }
+                privatePassword = SignInPassword;
+                await SignInStepAsync(generation => SignInPrivateAsync(generation));
                 return;
             }
             await SignInStepAsync(async generation =>
@@ -466,8 +462,12 @@ public partial class MainViewModel : ObservableObject
     private async Task PlayAsync()
     {
         await FlushGamePreferencesAsync();
-        if (!Running && !UseGameforge && privatePassword is not null)
-            Coordinator!.UseLaunchCode(await PrivateServerAuthentication.SignInAsync(PrivateAuthUrl, SignedInAs, privatePassword), null);
+        if (!Running && !UseGameforge)
+        {
+            var ready = false;
+            await SignInStepAsync(async generation => ready = await RequestPrivateCodeAsync(generation));
+            if (!ready) return;
+        }
         if (!Running && signIn is not null && selectedAccountId is { } accountId)
         {
             // Request the one-use code after compilation, immediately before launching.
@@ -479,6 +479,47 @@ public partial class MainViewModel : ObservableObject
         var uri = new Uri(url);
         if (uri.Host != "127.0.0.1" || uri.Scheme != "http") throw new InvalidOperationException("Unexpected game server address.");
         GameRequested?.Invoke(url);
+    }
+
+    private async Task SignInPrivateAsync(int generation, string? code = null)
+    {
+        PrivateServerSession session;
+        try { session = await PrivateServerSession.SignInAsync(PrivateAuthUrl, SignInEmail, privatePassword!, code); }
+        catch (PrivateServerSession.CodeNeededException)
+        {
+            if (Superseded(generation)) return;
+            privateCodeNeeded = true; SignInError = ""; SignInOtp = ""; SignInVisible = true;
+            RefreshSignIn();
+            return;
+        }
+        if (Superseded(generation)) return;
+        privateSession = session; privateCodeNeeded = false;
+        await SaveCredentialsAsync(SignInEmail.Trim(), privatePassword!);
+        SignInPassword = ""; SignInOtp = ""; SignInVisible = false; SignedInAs = SignInEmail.Trim();
+        RefreshSignIn();
+    }
+
+    /// <summary>False when the account's code is needed first: the launch then continues once it is given.</summary>
+    private async Task<bool> RequestPrivateCodeAsync(int generation)
+    {
+        if (privateSession is null) return false;
+        string code;
+        try { code = await privateSession.RequestLaunchCodeAsync(); }
+        catch (PrivateServerSession.SessionExpiredException)
+        {
+            if (Superseded(generation)) return false;
+            privateSession = null;
+            await SignInPrivateAsync(generation);
+            if (privateSession is null)
+            {
+                launchAfterSignIn = privateCodeNeeded ? SignedInAs : null;
+                return false;
+            }
+            code = await privateSession.RequestLaunchCodeAsync();
+        }
+        if (Superseded(generation)) return false;
+        Coordinator!.UseLaunchCode(code, null);
+        return true;
     }
 
     /// <summary>False when the player has to step in first (the launch then continues once they have), or another sign-in
@@ -607,11 +648,11 @@ public partial class MainViewModel : ObservableObject
     public bool SignedIn => !string.IsNullOrEmpty(SignedInAs);
     public bool CanSignIn => UseGameforge && !SignedIn;
     public bool StageCredentials => signIn?.Stage == SignInStage.NeedCredentials;
-    public bool StageOtp => signIn?.Stage == SignInStage.NeedOtp;
+    public bool StageOtp => privateCodeNeeded || signIn?.Stage == SignInStage.NeedOtp;
     public bool StageCaptcha => signIn?.Stage == SignInStage.NeedCaptcha;
     public bool StageAccounts => signIn?.Stage == SignInStage.ChooseAccount;
     public bool SignInSubmitVisible => StageCredentials || StageOtp;
-    public string SignInSubmitLabel => signIn?.Stage switch { SignInStage.NeedOtp => "Verify code", SignInStage.NeedCaptcha => "Submit answer", _ => "Sign in" };
+    public string SignInSubmitLabel => StageOtp ? "Verify code" : signIn?.Stage == SignInStage.NeedCaptcha ? "Submit answer" : "Sign in";
     public bool HasSignInError => !string.IsNullOrEmpty(SignInError);
 
     partial void OnSignedInAsChanged(string value) { OnPropertyChanged(nameof(SignedIn)); OnPropertyChanged(nameof(CanSignIn)); NotifyActions(); }
@@ -670,6 +711,7 @@ public partial class MainViewModel : ObservableObject
     {
         signIn?.Dispose(); signIn = null; deferredIdentity = null; selectedAccountId = null;
         submittedCredentials = null; launchAfterSignIn = null; continueLaunch = false;
+        privateSession = null; privateCodeNeeded = false;
         Coordinator?.ClearLaunchCode(); SignedInAs = ""; SignInVisible = false; SignInError = ""; SignInOtp = "";
     }
 
@@ -1094,12 +1136,29 @@ public partial class MainViewModel : ObservableObject
     private void CancelSignIn()
     {
         signIn?.Dispose(); signIn = null; deferredIdentity = null;
-        submittedCredentials = null; launchAfterSignIn = null;
+        submittedCredentials = null; launchAfterSignIn = null; privateCodeNeeded = false;
         SignInVisible = false; SignInError = ""; SignInOtp = "";
+        if (!UseGameforge && privateSession is null) SignedInAs = "";
+        RefreshSignIn();
     }
 
     [RelayCommand]
-    private Task SignInSubmitAsync() => signIn is null ? Task.CompletedTask : SignInStepAsync(SubmitAsync);
+    private Task SignInSubmitAsync() => privateCodeNeeded ? SignInStepAsync(SubmitPrivateCodeAsync) :
+        signIn is null ? Task.CompletedTask : SignInStepAsync(SubmitAsync);
+
+    private async Task SubmitPrivateCodeAsync(int generation)
+    {
+        SignInError = "";
+        try
+        {
+            if (string.IsNullOrWhiteSpace(SignInOtp)) throw new InvalidOperationException("Enter the code from your authenticator app.");
+            await SignInPrivateAsync(generation, SignInOtp);
+            if (Superseded(generation) || privateSession is null) return;
+            continueLaunch = launchAfterSignIn is not null;
+            launchAfterSignIn = null;
+        }
+        catch (Exception error) { if (!Superseded(generation)) SignInError = error.Message; }
+    }
 
     private async Task SubmitAsync(int generation)
     {

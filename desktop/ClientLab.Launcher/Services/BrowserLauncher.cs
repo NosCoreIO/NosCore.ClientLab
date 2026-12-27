@@ -20,6 +20,8 @@ public sealed class BrowserLauncher : IAsyncDisposable
     private GameforgeBrowserIdentity? identity;
     private GameforgeSignIn? signIn;
     private string? accountId, privateUser, privatePassword;
+    private PrivateServerSession? privateSession;
+    private bool privateCodeNeeded;
     private TaskCompletionSource? visible;
     private string? collectionId;
     private volatile bool collecting;
@@ -44,7 +46,7 @@ public sealed class BrowserLauncher : IAsyncDisposable
     private void SetSignIn(JsonObject value) { lock (stateGate) signInState = value; }
     private void RefreshSignIn()
     {
-        var state = new JsonObject { ["stage"] = privateUser is not null || accountId is not null ? "Ready" : signIn?.Stage.ToString() ?? "NeedCredentials",
+        var state = new JsonObject { ["stage"] = privateCodeNeeded ? nameof(SignInStage.NeedOtp) : privateSession is not null || accountId is not null ? "Ready" : signIn?.Stage.ToString() ?? "NeedCredentials",
             ["account"] = privateUser, ["accounts"] = signIn?.Accounts.DeepClone(), ["message"] = signIn?.ChallengeMessage };
         if (signIn?.Captcha is { } captcha)
             state["captcha"] = new JsonObject { ["prompt"] = captcha.Prompt, ["icons"] = captcha.Icons, ["target"] = captcha.Target, ["version"] = signIn.CaptchaVersion };
@@ -164,8 +166,8 @@ public sealed class BrowserLauncher : IAsyncDisposable
                 if (payload["remember"]?.GetValue<bool>() == true) await Vault.SaveAsync(username, password); else await Vault.DeleteAsync();
                 if (Provider == "noscore")
                 {
-                    await PrivateServerAuthentication.SignInAsync(Settings["private_auth_url"]!.GetValue<string>(), username, password);
                     privateUser = username; privatePassword = password;
+                    await SignInPrivateAsync();
                 }
                 else
                 {
@@ -174,6 +176,7 @@ public sealed class BrowserLauncher : IAsyncDisposable
                     signIn = app.CreateSignIn(collector); await signIn.SignInAsync(username, password);
                 }
                 AutoSelectAccount(); break;
+            case "/api/challenge" when privateCodeNeeded: await SignInPrivateAsync(Value("otp")); break;
             case "/api/challenge":
                 if (signIn is null) throw new InvalidOperationException("Sign in first.");
                 if (signIn.Stage == SignInStage.NeedOtp) await signIn.SubmitOtpAsync(Value("otp"));
@@ -192,8 +195,16 @@ public sealed class BrowserLauncher : IAsyncDisposable
                 {
                     if (Provider == "noscore")
                     {
-                        if (privateUser is null || privatePassword is null) throw new InvalidOperationException("Sign in to the private server first.");
-                        app.UseLaunchCode(await PrivateServerAuthentication.SignInAsync(Settings["private_auth_url"]!.GetValue<string>(), privateUser, privatePassword), null);
+                        if (privateSession is null) throw new InvalidOperationException("Sign in to the private server first.");
+                        string code;
+                        try { code = await privateSession.RequestLaunchCodeAsync(); }
+                        catch (PrivateServerSession.SessionExpiredException)
+                        {
+                            await SignInPrivateAsync();
+                            if (privateSession is null) throw new PrivateServerSession.CodeNeededException();
+                            code = await privateSession.RequestLaunchCodeAsync();
+                        }
+                        app.UseLaunchCode(code, null);
                     }
                     else
                     {
@@ -230,10 +241,21 @@ public sealed class BrowserLauncher : IAsyncDisposable
         return true;
     }
 
+    private async Task SignInPrivateAsync(string? code = null)
+    {
+        privateSession = null; privateCodeNeeded = code is not null;
+        try
+        {
+            privateSession = await PrivateServerSession.SignInAsync(Settings["private_auth_url"]!.GetValue<string>(), privateUser!, privatePassword!, code);
+            privateCodeNeeded = false;
+        }
+        catch (PrivateServerSession.CodeNeededException) { privateCodeNeeded = true; }
+    }
+
     private void AutoSelectAccount()
     { if (signIn?.Stage == SignInStage.ChooseAccount && signIn.Accounts.Count == 1) accountId = signIn.Accounts[0]!["id"]!.ToString(); }
     private void ResetSignIn()
-    { signIn?.Dispose(); signIn = null; identity?.Dispose(); identity = null; accountId = privateUser = privatePassword = null; collecting = false; visible?.TrySetCanceled(); visible = null; collectionId = null; app.ClearLaunchCode(); RefreshSignIn(); }
+    { signIn?.Dispose(); signIn = null; identity?.Dispose(); identity = null; accountId = privateUser = privatePassword = null; privateSession = null; privateCodeNeeded = false; collecting = false; visible?.TrySetCanceled(); visible = null; collectionId = null; app.ClearLaunchCode(); RefreshSignIn(); }
     private static async Task Reply(HttpListenerContext context, int status, object value)
     {
         var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value);
