@@ -194,7 +194,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
                         Status("idle", "Build tools are ready.", 1);
                     }
                 }
-                catch (Exception error) when (Unattended && !token.IsCancellationRequested && error is HttpRequestException or TimeoutException or TaskCanceledException && state["active"] is not null)
+                catch (Exception error) when (Unattended && !token.IsCancellationRequested && error is HttpRequestException or HttpIOException or TimeoutException or TaskCanceledException && state["active"] is not null)
                 {
                     // An unattended check that cannot reach Gameforge must not turn a playable launcher into an error.
                     Log("Background update check failed: " + error.Message);
@@ -219,7 +219,7 @@ public sealed class LauncherCoordinator : IAsyncDisposable
     /// <summary>What the player reads when a task fails; the exact error is already in the Activity log.</summary>
     public static string PlainError(Exception error) => error switch
     {
-        HttpRequestException => "ClientLab could not reach the game servers. Check your internet connection, then choose Retry.",
+        HttpRequestException or HttpIOException => "ClientLab could not reach the game servers. Check your internet connection, then choose Retry.",
         OperationCanceledException or TimeoutException => "The game servers took too long to answer. Check your internet connection, then choose Retry.",
         _ => error.Message,
     };

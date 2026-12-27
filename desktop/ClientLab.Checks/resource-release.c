@@ -13,6 +13,7 @@ uint32_t guest_alloc(uint32_t size, uint32_t align) {
     return (uint32_t)(uintptr_t)p;
 }
 void guest_free(uint32_t p) { if (p) { live--; free(GPTR(p)); } }
+void port_log(const char* format, ...) { (void)format; }
 
 static CPU cpu;
 static uint32_t stack[16];
@@ -115,13 +116,66 @@ int main(void) {
     expect(live == before && !private_data, "a level surface's private data outlived its texture");
 
     uint32_t surface = make_surface(8, 8, 21, 0);
-    int surface_allocations = live - before;
+    M32(surface + 60) = 1;   /* GetDC */
     release(surface);
     reap(&cpu);
-    expect(live - before == surface_allocations, "a device surface was freed on its own");
+    expect(live > before, "a surface whose DC is out was freed");
+    M32(surface + 60) = 0;
+    reap(&cpu);
+    expect(live == before, "a released surface of its own was not freed");
+
+    uint32_t container = make_texture(8, 8, 1, 21), out = 0;
+    stack[1] = M32(M32(container + 40)); stack[2] = 0; stack[3] = (uint32_t)(uintptr_t)&out;
+    cpu.esp = (uint32_t)(uintptr_t)stack;
+    s_GetContainer(&cpu);
+    release(container);
+    reap(&cpu);
+    expect(out == container && live > before, "a texture GetContainer handed out was freed under its holder");
+    release(container);
+    reap(&cpu);
+    expect(live == before, "the texture GetContainer handed out was not freed");
+
+    /* The device's own surfaces go when Reset replaces them, not before. */
+    vt_surface = 0x4000;
+    uint32_t pp = guest_alloc(56, 16);
+    M32(pp) = 64; M32(pp + 4) = 48; M32(pp + 8) = 22; M32(pp + 36) = 1; M32(pp + 40) = 75;
+    present_parameters(pp, 0);
+    r_init(backbuffer);
+    int device_allocations = live;
+    M32(backbuffer + 4)++;   /* GetBackBuffer */
+    release(backbuffer); release(backbuffer);
+    reap(&cpu);
+    expect(live == device_allocations, "the backbuffer in use was freed");
+    M32(backbuffer + 4) = 1;
+    nretired = 0;
+    for (int k = 0; k < 3; k++) {
+        cpu.esp = (uint32_t)(uintptr_t)stack;
+        stack[2] = pp;
+        v_Reset(&cpu);
+        reap(&cpu);
+    }
+    expect(live == device_allocations, "Reset leaked the surfaces it replaced");
+
+    /* A recorded viewport comes back whole after another one shared some of its bytes. */
+    struct { uint32_t x, y, w, h; float near, far; } set = {0, 0, 64, 48, 0, 1}, got;
+    uint32_t block = 0;
+    r_set_viewport((uint32_t)(uintptr_t)&set);
+    v_BeginStateBlock(&cpu);
+    set.near = 0.25f;
+    r_set_viewport((uint32_t)(uintptr_t)&set);
+    stack[2] = (uint32_t)(uintptr_t)&block;
+    cpu.esp = (uint32_t)(uintptr_t)stack;
+    v_EndStateBlock(&cpu);
+    set.near = 0.1f;
+    r_set_viewport((uint32_t)(uintptr_t)&set);
+    stack[1] = block;
+    cpu.esp = (uint32_t)(uintptr_t)stack;
+    sb_Apply(&cpu);
+    r_get_viewport((uint32_t)(uintptr_t)&got);
+    expect(got.near == 0.25f && got.far == 1, "a state block restored part of a recorded value");
 
     if (failed) return 1;
     printf("PASS: released textures and buffers are freed once unbound, not kept by a state block, a held level, a lock "
-           "or a reference, and exactly once, even when released to zero twice; state blocks keep only what they can restore; level surfaces' private data goes with them; device surfaces are left alone.\n");
+           "or a reference, and exactly once, even when released to zero twice; state blocks keep only what they can restore; level surfaces' private data goes with them; surfaces of their own are freed too, the device's when Reset replaces them; recorded values come back whole.\n");
     return 0;
 }

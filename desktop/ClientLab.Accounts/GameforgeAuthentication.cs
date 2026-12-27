@@ -50,13 +50,16 @@ public sealed class GameforgeAuthentication : IDisposable
     public sealed class SessionExpiredException() : InvalidOperationException("Your Gameforge sign-in expired. Please sign in again.");
 
     public sealed class GameforgeException(int status, JsonNode? body, string? challengeId = null, string operation = "sign-in", string? requestId = null) : Exception($"Gameforge {operation} returned HTTP {status}.")
-    { public int Status { get; } = status; public JsonNode? Body { get; } = body; public string? ChallengeId { get; } = challengeId; public string Operation { get; } = operation; public string? RequestId { get; } = requestId; }
+    { public int Status { get; } = status; public JsonNode? Body { get; } = body; public string? ChallengeId { get; } = challengeId; public string Operation { get; } = operation; public string? RequestId { get; } = requestId;
+      public string[] Types => ((Body as JsonObject)?["errorTypes"] as JsonArray)?.Select(type => type?.ToString() ?? "").ToArray() ?? []; }
+
+    public const string OtpRefused = "Gameforge did not accept this authenticator code. Enter the code your app shows now.";
 
     /// <summary>Whether Gameforge refused the email and password themselves, rather than asking for a check.</summary>
     public static bool RefusesCredentials(GameforgeException error)
     {
         if (error.Operation != "sign-in") return false;
-        var types = (error.Body?["errorTypes"] as JsonArray)?.Select(type => type?.ToString() ?? "").ToArray() ?? [];
+        var types = error.Types;
         return types.Contains("CREDENTIALS_INVALID") || (error.Status == 403 && !types.Any(type => type.Contains("OTP") || type.Contains("CHALLENGE")));
     }
 
@@ -112,7 +115,7 @@ public sealed class GameforgeAuthentication : IDisposable
         }
         catch (GameforgeException error)
         {
-            var types = error.Body?["errorTypes"]?.AsArray().Select(v => v?.ToString()).ToArray() ?? [];
+            var types = error.Types;
             if (types.Contains("OTP_REQUIRED") || types.Contains("CHALLENGE_REQUIRED"))
             {
                 flow ??= Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
@@ -121,6 +124,7 @@ public sealed class GameforgeAuthentication : IDisposable
                 var pending = new Challenge(email, password, type, error.ChallengeId, userAgent, Clock.GetUtcNow()) { OtpCode = payload["otpCode"]?.GetValue<string>() };
                 challenges[flow] = pending;
                 var challenge = new JsonObject { ["challenge"] = type, ["flowId"] = flow };
+                if (type == "otp" && pending.OtpCode is not null) challenge["message"] = OtpRefused;
                 if (type == "captcha")
                 {
                     var info = await ChallengeRequestAsync("https://challenge.gameforge.com/challenge/" + Uri.EscapeDataString(pending.Id!), pending.UserAgent, "challenge details");

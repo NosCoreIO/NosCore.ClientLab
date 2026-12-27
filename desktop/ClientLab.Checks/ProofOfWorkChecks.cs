@@ -21,6 +21,20 @@ internal static class ProofOfWorkChecks
             Check(signIn.Stage == SignInStage.ChooseAccount && signIn.Accounts.Count == 1 && identity.Verifications == 1, "Proof-of-work did not continue to account selection exactly once.");
             Check(server.Logins == (otp ? 3 : 2), "Proof-of-work sent extra login attempts.");
         }
+        foreach (var refusal in new[] { (Status: 409, Body: "{\"errorTypes\":[\"OTP_REQUIRED\"]}"), (Status: 403, Body: "{\"errorTypes\":[\"OTP_INVALID\"]}") })
+        {
+            var server = new Server { RequireOtp = true, RefuseOtp = refusal };
+            using var signIn = new GameforgeSignIn(new JsonObject(), new Identity(), server);
+            await signIn.SignInAsync("test@example.invalid", "mock-only");
+            Check(signIn.ChallengeMessage is null, "The first request for a code already read as a refusal.");
+            string? message;
+            try { await signIn.SubmitOtpAsync("000000"); message = signIn.ChallengeMessage; }
+            catch (InvalidOperationException error) when (error is not GameforgeSignIn.CredentialsRefusedException) { message = error.Message; }
+            Check(message == GameforgeAuthentication.OtpRefused && signIn.Stage == SignInStage.NeedOtp, "A refused authenticator code was not reported as one.");
+            server.RefuseOtp = null;
+            await signIn.SubmitOtpAsync("123456");
+            Check(signIn.Stage == SignInStage.ChooseAccount, "A right code after a refused one did not sign in.");
+        }
         var failedIdentity = new Identity { Fail = true }; var failedServer = new Server();
         using (var signIn = new GameforgeSignIn(new JsonObject(), failedIdentity, failedServer))
         {
@@ -35,7 +49,7 @@ internal static class ProofOfWorkChecks
             catch (InvalidOperationException error) when (error.Message.Contains("still requesting")) { }
             Check(repeatedIdentity.Verifications == 2 && repeating.Logins == 3, "Proof retries were not bounded.");
         }
-        Console.WriteLine("PASS: official proof-of-work resumes credentials, preserves MFA, stops on failure, and bounds repeated challenges.");
+        Console.WriteLine("PASS: official proof-of-work resumes credentials, preserves MFA, says when a code is refused, stops on failure, and bounds repeated challenges.");
     }
 
     private static void Check(bool value, string message) { if (!value) throw new Exception(message); }
@@ -51,7 +65,7 @@ internal static class ProofOfWorkChecks
     private sealed class Server : HttpMessageHandler
     {
         public const string Id = "12345678-1111-2222-3333-444444444444";
-        public int Logins; public bool RequireOtp, AlwaysRequireProof;
+        public int Logins; public bool RequireOtp, AlwaysRequireProof; public (int Status, string Body)? RefuseOtp;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (request.RequestUri!.Host == "challenge.gameforge.com") return Json(200, "{\"type\":\"gf-pow-captcha\",\"script\":\"https://pow-captcha.gameforge.com/js/index.js\"}");
@@ -61,6 +75,7 @@ internal static class ProofOfWorkChecks
                 Logins++;
                 var payload = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!;
                 if (RequireOtp && Logins == 1) return Json(409, "{\"errorTypes\":[\"OTP_REQUIRED\"]}");
+                if (RefuseOtp is { } refused) return Json(refused.Status, refused.Body);
                 if (RequireOtp) Check(payload["otpCode"]?.ToString() == "123456", "MFA code was lost after proof-of-work.");
                 if (AlwaysRequireProof || Logins == (RequireOtp ? 2 : 1))
                 {

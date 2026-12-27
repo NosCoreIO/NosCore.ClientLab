@@ -14,7 +14,7 @@ internal static class DownloadStream
         try { return await input.ReadAsync(buffer, stalled.Token); }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            throw new IOException($"The server sent nothing for {limit.TotalSeconds:0.#} seconds.");
+            throw new HttpIOException(HttpRequestError.ResponseEnded, $"The server sent nothing for {limit.TotalSeconds:0.#} seconds.");
         }
     }
 }

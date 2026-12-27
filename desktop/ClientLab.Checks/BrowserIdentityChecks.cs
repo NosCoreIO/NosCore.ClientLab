@@ -37,9 +37,37 @@ internal static class BrowserIdentityChecks
         try { await pending; throw new Exception("Disposal left identity collection pending."); }
         catch (OperationCanceledException) { }
         Console.WriteLine("PASS: browser identity bridge rejects foreign origins, retains real user-agent and request metadata, propagates collector failures, and cancels on shutdown.");
+        await CheckReloadedPageAsync();
         await CheckPersistenceAsync();
         await CheckVerificationAsync();
         CheckOfficialClientImport();
+    }
+
+    private static async Task CheckReloadedPageAsync()
+    {
+        const string installation = "aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb";
+        var root = Path.Combine(Path.GetTempPath(), "ClientLab-browser-reload-" + Guid.NewGuid().ToString("N"));
+        // A directory in the place of the state file makes saving it fail.
+        Directory.CreateDirectory(Path.Combine(root, "gameforge-browser-state-" + installation + ".json"));
+        try
+        {
+            using var collector = new GameforgeBrowserIdentity(installation, root, officialClientIdentity: () => null);
+            using var page = new HttpClient { BaseAddress = new Uri(collector.Url), Timeout = TimeSpan.FromSeconds(5) };
+            page.DefaultRequestHeaders.Referrer = new Uri(collector.Url);
+            using (var ready = await PostAsync(page, "ready", new { userAgent = "test-browser" })) ready.EnsureSuccessStatusCode();
+            using (var closed = new CancellationTokenSource(TimeSpan.FromMilliseconds(300)))
+                try { await page.GetStringAsync("next", closed.Token); throw new Exception("A job was handed out before one was asked for."); }
+                catch (OperationCanceledException) { }
+            var reloaded = page.GetFromJsonAsync<JsonObject>("next");
+            await Task.Delay(200);
+            var collection = collector.CreateAsync(page);
+            var job = (await reloaded)!;
+            using (var response = await PostAsync(page, "result", new { id = job["id"]!.ToString(), blackbox = "tra:after-reload",
+                storage = new Dictionary<string, string> { ["x-game"] = "device", ["x-vec"] = "vector 1" } })) response.EnsureSuccessStatusCode();
+            if (await collection.WaitAsync(TimeSpan.FromSeconds(5)) != "tra:after-reload") throw new Exception("The reloaded page's identity was not used.");
+        }
+        finally { Directory.Delete(root, recursive: true); }
+        Console.WriteLine("PASS: a reloaded identity page gets the next job instead of the page it replaced, and a state file that cannot be saved does not fail the sign-in.");
     }
 
     private static void CheckOfficialClientImport()

@@ -25,8 +25,7 @@ public static class OfficialNews
                 using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 2 * 1024 * 1024 };
                 xml = await http.GetStringAsync(Feed);
                 var entries = Parse(xml); // Validate before replacing the offline cache.
-                Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
-                await File.WriteAllTextAsync(cache, xml);
+                await SaveAsync(cache, xml);
                 return entries;
             }
         }
@@ -36,6 +35,19 @@ public static class OfficialNews
         }
         try { if (xml is not null) return Parse(xml); } catch (Exception) { }
         return [new("Latest news & events from NosTale", Home, "OFFICIAL NEWS", "", FallbackImage)];
+    }
+
+    // News that cannot be kept for offline use is still shown.
+    private static async Task SaveAsync(string cache, string xml)
+    {
+        var temporary = cache + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
+            await File.WriteAllTextAsync(temporary, xml); File.Move(temporary, cache, overwrite: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { try { File.Delete(temporary); } catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { } }
     }
 
     public static NewsEntry[] Parse(string json)

@@ -75,7 +75,7 @@ function init(w, h) {
         '    }\n' +
         '    vCol = vec4(clamp(o, 0.0, 1.0), clamp(ds.a, 0.0, 1.0));\n' +
         '  } else vCol = vc;\n' +
-        '  vec4 camNrm = uHasN != 0 ? uView * (uWorld * vec4(aN, 0.0)) : vec4(0.0);\n' +
+        '  vec4 camNrm = vec4(uHasN != 0 ? (uView * (uWorld * vec4(aN, 0.0))).xyz : vec3(0.0), 1.0);\n' +
         '  vUV = vec4(coord(aT0, uTN.x, uGen.x, uTTF.x, uTexM0, camPos, camNrm), coord(aT1, uTN.y, uGen.y, uTTF.y, uTexM1, camPos, camNrm));\n' +
         '  vFog = 1.0;\n' +
         '  if (uFogMode != 0) {\n' +

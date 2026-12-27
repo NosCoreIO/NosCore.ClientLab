@@ -20,7 +20,7 @@ static void uncached(int32_t* st){
 static uint32_t surface(void){uint32_t s=(uint32_t)(uintptr_t)calloc(1,128);M32(s+12)=8;M32(s+16)=8;M32(s+20)=21;M32(s+28)=(uint32_t)(uintptr_t)calloc(1,256);M32(s+56)=2;return s;}
 static int same(int iteration){int32_t a[41],b[41];gl_state(a);uncached(b);if(memcmp(a,b,sizeof a)){printf("FAIL state iteration %d\n",iteration);return 0;}return 1;}
 int main(void){
- uint32_t a=surface(),b=surface(),rect=(uint32_t)(uintptr_t)calloc(1,16),bits=M32(a+28);reset_state(a);
+ uint32_t a=surface(),b=surface(),rect=(uint32_t)(uintptr_t)calloc(1,24),bits=M32(a+28);reset_state(a);
  uint8_t saved[sizeof R],mask[sizeof R];memset(mask,255,sizeof mask);
  for(int i=0;i<100000;i++){
   uint32_t value=next();switch(i%10){
@@ -29,7 +29,7 @@ int main(void){
    case 2:r_set_sampler(next()%8,next()%14,value);break;
    case 3:r_set_depth(value&1);break;
    case 4:for(int k=0;k<4;k++)M32(rect+4*k)=next()%2048;r_set_scissor(rect);break;
-   case 5:for(int k=0;k<4;k++)M32(rect+4*k)=next()%2048;r_set_viewport(rect);break;
+   case 5:for(int k=0;k<4;k++)M32(rect+4*k)=next()%2048;MF32(rect+16)=0;MF32(rect+20)=1;r_set_viewport(rect);break;
    case 6:r_set_render_target(value&1?a:b);break;
    case 7:r_set_texture(value&1,value&2?a:b);break;
    case 8:r_state_save(saved);r_set_render_state(60,value);r_state_load(saved,mask);break;

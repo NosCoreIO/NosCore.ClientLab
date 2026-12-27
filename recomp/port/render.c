@@ -49,6 +49,7 @@ static struct {
     uint32_t tex_obj[8];
     uint32_t vb, vb_offset, vb_stride, ib, fvf;
     uint32_t vp_x, vp_y, vp_w, vp_h;
+    float vp_minz, vp_maxz;
     uint32_t sc_x, sc_y, sc_w, sc_h;   /* scissor rect, used while D3DRS_SCISSORTESTENABLE is set */
     uint32_t target;
     int vp_set;
@@ -230,6 +231,14 @@ void r_set_viewport(uint32_t vp) {
     uint32_t x = M32(vp), y = M32(vp + 4), w = M32(vp + 8), h = M32(vp + 12);
     if (!R.vp_set || R.vp_x != x || R.vp_y != y || R.vp_w != w || R.vp_h != h) gl_state_dirty = 1;
     R.vp_x = x; R.vp_y = y; R.vp_w = w; R.vp_h = h; R.vp_set = 1;
+    R.vp_minz = MF32(vp + 16); R.vp_maxz = MF32(vp + 20);
+}
+
+/* The whole target until the client sets a viewport. */
+void r_get_viewport(uint32_t vp) {
+    M32(vp) = R.vp_set ? R.vp_x : 0; M32(vp + 4) = R.vp_set ? R.vp_y : 0;
+    M32(vp + 8) = R.vp_set ? R.vp_w : SW(R.target); M32(vp + 12) = R.vp_set ? R.vp_h : SH(R.target);
+    MF32(vp + 16) = R.vp_set ? R.vp_minz : 0.0f; MF32(vp + 20) = R.vp_set ? R.vp_maxz : 1.0f;
 }
 
 /* ---- pixels ---- */
@@ -661,7 +670,7 @@ static void fetch(uint32_t p, Vtx* o) {
         xform(&R.world, in, wp);
         o->diffuse = light_vertex(wp, nrm, LY.has_diffuse, o->diffuse);
     }
-    float cam_pos[4] = {0, 0, 0, 1}, cam_normal[4] = {0, 0, 0, 0};
+    float cam_pos[4] = {0, 0, 0, 1}, cam_normal[4] = {0, 0, 0, 1};
     if (!LY.pretransformed && LY.needs_camera_pos) xform(&wv, in, cam_pos);
     o->fog = 1;
     if (LY.fog_mode) {
@@ -674,6 +683,7 @@ static void fetch(uint32_t p, Vtx* o) {
     if (!LY.pretransformed && LY.needs_camera_normal && (R.fvf & 0x10)) {
         float nrm[4] = {MF32(p + LY.normal_at), MF32(p + LY.normal_at + 4), MF32(p + LY.normal_at + 8), 0};
         xform(&wv, nrm, cam_normal);
+        cam_normal[3] = 1;   /* a direction has no translation, the coordinate made from it does */
     }
     for (int st = 0; st < STAGES; st++) {
         int set = LY.stage_set[st];
