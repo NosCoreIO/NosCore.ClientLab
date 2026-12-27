@@ -1018,6 +1018,8 @@ const TOOLS = [
 
 // Playwright has no key for a letter outside the US layout, so it is pressed as Windows does it: with VK_PACKET.
 async function typeText(text) {
+  const unknown = [...text].find((ch) => ch.length > 1);
+  if (unknown) throw new Error(`the client has no character ${unknown}`);
   for (const ch of text) {
     if (/[\n\x20-\x7e]/.test(ch)) { await page.keyboard.type(ch, { delay: 100 }); continue; }
     await page.evaluate((key) => {
