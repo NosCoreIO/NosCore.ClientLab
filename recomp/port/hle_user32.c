@@ -2244,7 +2244,7 @@ static void pump_input(CPU* c) {
         case IN_CHAR:
             for (int k = qn - 1; k >= 0; k--)
                 if (queue[k].msg == WM_KEYDOWN || queue[k].msg == WM_SYSKEYDOWN) {
-                    if (!queue[k].ch) queue[k].ch = (uint32_t)e[1];
+                    if (!queue[k].ch) queue[k].ch = port_wide_to_ansi((uint16_t)e[1]);
                     break;
                 }
             break;

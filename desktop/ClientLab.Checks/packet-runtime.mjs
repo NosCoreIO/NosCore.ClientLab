@@ -16,11 +16,16 @@ context.ENV.PORT_PACKET_LOG='0'; context.capture(64,0);
 assert.equal(events.length,1);
 context.ENV.PORT_PACKET_LOG='1'; words[15]=65537; context.capture(64,0); context.capture(0,0);
 assert.equal(events.length,1);
+// A Polish client reads and writes its own code page.
+const polish=vm.createContext({ENV:{PORT_PACKET_LOG:'1'}, self:{ansiCodePage:1250}, HEAPU8:bytes, HEAPU32:words, TextDecoder, Date, postMessage:event=>events.push(event)});
+vm.runInContext('function capture($0,$1){'+capture+'}',polish);
+bytes.set([0xa3,...new TextEncoder().encode('ukasz')],64); words[15]=6; polish.capture(64,0);
+assert.equal(events.pop().raw,'\u0141ukasz');
 const html=readFileSync(new URL('../../recomp/web/index.html',import.meta.url),'utf8');
 const start=html.indexOf('  function handleWorkerMessage('), end=html.indexOf('  function startGame(',start);
 assert.ok(start>=0&&end>start);
 const requests=[];
-const page=vm.createContext({packetSends:Promise.resolve(), JSON, console, fetch:async(path,options)=>{requests.push({path,options});return {ok:true};}});
+const page=vm.createContext({recordPacket(){}, hostKeepsPackets:true, packetSends:Promise.resolve(), JSON, console, fetch:async(path,options)=>{requests.push({path,options});return {ok:true};}});
 vm.runInContext(html.slice(start,end),page);
 page.handleWorkerMessage({data:events[0]});
 await page.packetSends;

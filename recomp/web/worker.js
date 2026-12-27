@@ -1,6 +1,8 @@
 // Runs the recompiled client. The game folder is mounted at /C:/Nostale and read on demand from the dev server's
 // /game/ (mountGameFile), so nothing of the client is bundled with the page.
 const params = new URLSearchParams(self.location.search);
+// A packet and a label hold one byte per character, of the code page Windows has in the language the client starts in.
+self.ansiCodePage = { 4: 1250, 6: 1251, 7: 1250, 8: 1254 }[params.get('region')] ?? 1252;
 importScripts('/control.js');
 
 // Input ring shared with the page: [0] = events written, [1] = events read, then 5 ints per event (type, argument, x, y, page time in ms). The worker never
@@ -21,10 +23,10 @@ if (params.get('PORT_PLUGIN') === '1') {
   const buffer = new SharedArrayBuffer(16 + (5 << 20)), head = new Int32Array(buffer, 0, 4), body = new Uint8Array(buffer, 16);
   const encoder = new TextEncoder(), decoder = new TextDecoder();
   const HEX = Array.from({ length: 256 }, (_, b) => b.toString(16).padStart(2, '0'));
-  // Packets are Windows-1252 text, as the client's own packets are: one byte per character, '?' for the rest.
-  const cp1252 = new Map([...new TextDecoder('windows-1252').decode(Uint8Array.from({ length: 256 }, (_, b) => b))]
+  // Packets are text in the code page of the client's language, as the client's own packets are: one byte per character, '?' for the rest.
+  const ansiBytes = new Map([...new TextDecoder(`windows-${self.ansiCodePage || 1252}`).decode(Uint8Array.from({ length: 256 }, (_, b) => b))]
     .map((ch, b) => [ch, b]));
-  const ansi = (text) => Uint8Array.from(text, (ch) => cp1252.get(ch) ?? 0x3f);
+  const ansi = (text) => Uint8Array.from(text, (ch) => ansiBytes.get(ch) ?? 0x3f);
   const range = (address, length) => {
     if (!Number.isSafeInteger(address) || !Number.isSafeInteger(length) || length < 0 || length > 1 << 20 ||
         address < 0x10000 || address + length > HEAPU8.length) throw new Error('address out of range');

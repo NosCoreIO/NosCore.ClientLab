@@ -1,5 +1,6 @@
 #include "port.h"
 #ifdef __EMSCRIPTEN__
+#include <emscripten.h>
 #include <emscripten/heap.h>
 #endif
 #include <ctype.h>
@@ -98,7 +99,7 @@ static void k_GetLastError(CPU* c) { RET(get_last_error()); }
 static void k_SetLastError(CPU* c) { set_last_error(ARG(0)); }
 static void k_SetErrorMode(CPU* c) { RET(0); }
 static void k_GetKeyboardType(CPU* c) { RET(ARG(0) == 0 ? 4 : ARG(0) == 1 ? 0 : 12); }
-static void k_GetACP(CPU* c) { RET(1252); }
+static void k_GetACP(CPU* c) { RET((uint32_t)port_ansi_code_page()); }
 static void k_GetOEMCP(CPU* c) { RET(437); }
 static void k_GetCPInfo(CPU* c) {
     uint32_t p = ARG(1);
@@ -139,18 +140,43 @@ static void k_lstrcatA(CPU* c) { strcat(GSTR(ARG(0)), GSTR(ARG(1))); RET(ARG(0))
 static void k_lstrcmpA(CPU* c) { RET((uint32_t)strcmp(GSTR(ARG(0)), GSTR(ARG(1)))); }
 static void k_lstrcmpiA(CPU* c) { RET((uint32_t)strcasecmp(GSTR(ARG(0)), GSTR(ARG(1)))); }
 
-/* The client's ANSI code page is 1252 (GetACP): Latin-1 except 0x80-0x9F, where it has the euro sign, curly quotes
-   and the like (players write "€" for "e" in names). The five unassigned bytes map to the same C1 code points
+/* The ANSI code page (GetACP) is the one Windows has in the language the client starts in, which the page names. The
+   upper half of 1252 stands in where no page does; the five bytes it leaves unassigned map to the same C1 code points
    Windows uses. */
-static const uint16_t cp1252_high[32] = {
-    0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008d, 0x017d, 0x008f,
-    0x0090, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x009d, 0x017e, 0x0178};
+static uint16_t ansi_high[128];
+static int ansi_page;
 
-static uint16_t ansi_to_wide(uint8_t b) { return b >= 0x80 && b < 0xa0 ? cp1252_high[b - 0x80] : b; }
+#ifdef __EMSCRIPTEN__
+EM_JS(int, js_ansi_code_page, (uint16_t* high), {
+    const page = self.ansiCodePage || 1252;
+    const text = new TextDecoder('windows-' + page).decode(Uint8Array.from({ length: 128 }, (_, k) => 128 + k));
+    for (let k = 0; k < 128; k++) HEAPU16[(high >> 1) + k] = text.charCodeAt(k);
+    return page;
+});
+#else
+static int js_ansi_code_page(uint16_t* high) {
+    static const uint16_t c1[32] = {
+        0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008d, 0x017d, 0x008f,
+        0x0090, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x009d, 0x017e, 0x0178};
+    for (int k = 0; k < 128; k++) high[k] = k < 32 ? c1[k] : (uint16_t)(0x80 + k);
+    return 1252;
+}
+#endif
 
-static uint8_t wide_to_ansi(uint16_t w) {
-    if (w < 0x80 || (w >= 0xa0 && w < 0x100)) return (uint8_t)w;
-    for (int k = 0; k < 32; k++) if (cp1252_high[k] == w) return (uint8_t)(0x80 + k);
+int port_ansi_code_page(void) {
+    if (!ansi_page) ansi_page = js_ansi_code_page(ansi_high);
+    return ansi_page;
+}
+
+uint16_t port_ansi_to_wide(uint8_t b) {
+    port_ansi_code_page();
+    return b < 0x80 ? b : ansi_high[b - 0x80];
+}
+
+uint8_t port_wide_to_ansi(uint16_t w) {
+    if (w < 0x80) return (uint8_t)w;
+    port_ansi_code_page();
+    for (int k = 0; k < 128; k++) if (ansi_high[k] == w) return (uint8_t)(0x80 + k);
     return '?';
 }
 
@@ -159,7 +185,7 @@ static void k_MultiByteToWideChar(CPU* c) {
     n = (int32_t)srclen < 0 ? (uint32_t)strlen(GSTR(src)) + 1 : srclen;
     if (!dstlen) { RET(n); return; }
     if (n > dstlen) n = dstlen;
-    for (k = 0; k < n; k++) M16(dst + 2 * k) = ansi_to_wide(M8(src + k));
+    for (k = 0; k < n; k++) M16(dst + 2 * k) = port_ansi_to_wide(M8(src + k));
     RET(n);
 }
 
@@ -169,7 +195,7 @@ static void k_WideCharToMultiByte(CPU* c) {
     else n = srclen;
     if (!dstlen) { RET(n); return; }
     if (n > dstlen) n = dstlen;
-    for (k = 0; k < n; k++) M8(dst + k) = wide_to_ansi(M16(src + 2 * k));
+    for (k = 0; k < n; k++) M8(dst + k) = port_wide_to_ansi(M16(src + 2 * k));
     RET(n);
 }
 
@@ -206,7 +232,11 @@ static const char* locale_value(uint32_t type) {
     case 0x1009: return "1";        /* LOCALE_ICALENDARTYPE */
     case 0x100c: return "0";
     case 0x0b: return "437";        /* LOCALE_IDEFAULTCODEPAGE */
-    case 0x1004: return "1252";     /* LOCALE_IDEFAULTANSICODEPAGE */
+    case 0x1004: {                  /* LOCALE_IDEFAULTANSICODEPAGE */
+        static char page[8];
+        snprintf(page, sizeof page, "%d", port_ansi_code_page());
+        return page;
+    }
     case 0x03: return "ENU";
     case 0x07: return "USA";
     case 0x59: return "en";

@@ -998,7 +998,7 @@ const TOOLS = [
     run: async (a) => { await ensurePage(); await page.focus('#screen'); const keys = a.key.length > 1 ? a.key.split('+').filter(Boolean) : [a.key]; for (const k of keys) await page.keyboard.down(k); await sleep(120); for (const k of keys.reverse()) await page.keyboard.up(k); return inputDone('pressed', await settleInput()); } },
   { name: 'type_text', description: 'Type text into the focused game field (open the chat with Enter first).',
     inputSchema: obj({ text: { type: 'string' } }, ['text']),
-    run: async (a) => { await ensurePage(); await page.focus('#screen'); await page.keyboard.type(a.text, { delay: 100 }); return inputDone('typed', await settleInput()); } },
+    run: async (a) => { await ensurePage(); await page.focus('#screen'); await typeText(a.text); return inputDone('typed', await settleInput()); } },
   { name: 'client_log', description: 'The last lines of the client log, then recent browser errors.', inputSchema: obj({ lines: { type: 'integer' } }),
     run: async (a) => {
       await ensurePage();
@@ -1015,6 +1015,19 @@ const TOOLS = [
     run: (a) => control({ op: 'call', address: a.address, eax: a.eax ?? 0, edx: a.edx ?? 0, ecx: a.ecx ?? 0, stack: a.stack ?? [] }).then(json) },
   { name: 'client_api', description: 'Addresses the client functions and globals resolved to in this build (0 = not found).', inputSchema: obj(), run: () => control({ op: 'api' }).then(json) },
 ];
+
+// Playwright has no key for a letter outside the US layout, so it is pressed as Windows does it: with VK_PACKET.
+async function typeText(text) {
+  for (const ch of text) {
+    if (/[\n\x20-\x7e]/.test(ch)) { await page.keyboard.type(ch, { delay: 100 }); continue; }
+    await page.evaluate((key) => {
+      const press = (type) => document.getElementById('screen').dispatchEvent(new KeyboardEvent(type, { key, keyCode: 0xe7, bubbles: true, cancelable: true }));
+      press('keydown');
+      press('keyup');
+    }, ch);
+    await sleep(100);
+  }
+}
 
 // One tool call, as both the MCP and the step runner make it: { invalid } for a call that never ran, else the MCP result.
 async function callTool(name, args) {

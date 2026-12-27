@@ -450,12 +450,12 @@ static uint32_t clip_synthesize(uint32_t fmt) {
     if (fmt == CF_UNICODETEXT) {
         uint32_t n = (uint32_t)strlen(GSTR(s));
         h = port_global_alloc(n * 2 + 2);
-        for (uint32_t k = 0; k <= n; k++) M16(h + 2 * k) = M8(s + k);
+        for (uint32_t k = 0; k <= n; k++) M16(h + 2 * k) = port_ansi_to_wide(M8(s + k));
     } else if (src->fmt == CF_UNICODETEXT) {
         uint32_t n = 0;
         while (M16(s + 2 * n)) n++;
         h = port_global_alloc(n + 1);
-        for (uint32_t k = 0; k <= n; k++) { uint16_t ch = M16(s + 2 * k); M8(h + k) = (uint8_t)(ch < 256 ? ch : '?'); }
+        for (uint32_t k = 0; k <= n; k++) M8(h + k) = port_wide_to_ansi(M16(s + 2 * k));
     } else {
         uint32_t n = (uint32_t)strlen(GSTR(s));
         h = port_global_alloc(n + 1);
