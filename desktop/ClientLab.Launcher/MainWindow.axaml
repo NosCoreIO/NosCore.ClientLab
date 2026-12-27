@@ -209,8 +209,8 @@
             </StackPanel></Border>
             <Border Classes="card" Padding="22" IsVisible="{Binding !UseGameforge}"><StackPanel Spacing="10">
               <TextBlock Text="Private server" FontSize="15" FontWeight="SemiBold" />
-              <TextBlock Text="Authentication URL" Classes="muted" /><TextBox Text="{Binding PrivateAuthUrl}" Watermark="https://127.0.0.1:7001" AutomationProperties.Name="Authentication URL" />
-              <TextBlock Text="Game server host (optional)" Classes="muted" /><TextBox Text="{Binding PrivateServerHost}" Watermark="Use the server advertised by the game" AutomationProperties.Name="Game server host" />
+              <TextBlock Text="Authentication URL" Classes="muted" /><TextBox Text="{Binding PrivateAuthUrl}" Watermark="http://127.0.0.1:8080" AutomationProperties.Name="Authentication URL" />
+              <TextBlock Text="Game server host (optional)" Classes="muted" /><TextBox Text="{Binding PrivateServerHost}" Watermark="The host of the authentication URL" AutomationProperties.Name="Game server host" />
               <TextBlock Text="Port mappings (optional)" Classes="muted" /><TextBox Text="{Binding PrivatePortRemap}" Watermark="4000=4000,5000=5000" AutomationProperties.Name="Port mappings" />
             </StackPanel></Border>
             <Border Classes="card" Padding="22">

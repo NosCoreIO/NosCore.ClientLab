@@ -103,6 +103,7 @@ Console.WriteLine("PASS: manifest paths, relocated leaf discovery, and cancellat
 await CaptchaChecks.RunAsync();
 await ProofOfWorkChecks.RunAsync();
 await AuthFlowChecks.RunAsync();
+await PrivateServerChecks.RunAsync();
 await LoginVaultChecks.RunAsync();
 await BrowserIdentityChecks.RunAsync();
 await BuildWorkspaceChecks.RunAsync();
