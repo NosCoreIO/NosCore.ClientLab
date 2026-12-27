@@ -20,9 +20,10 @@ public sealed class GameFiles
     private readonly Action<string> log;
     private readonly Action<string, double> status;
     private readonly TimeSpan retryDelay;
+    private readonly TimeSpan? stallTimeout;
 
-    public GameFiles(Func<JsonNode, CancellationToken, Task<HttpResponseMessage>> fetch, Action<string> log, Action<string, double> status, TimeSpan? retryDelay = null)
-    { this.fetch = fetch; this.log = log; this.status = status; this.retryDelay = retryDelay ?? TimeSpan.FromSeconds(2); }
+    public GameFiles(Func<JsonNode, CancellationToken, Task<HttpResponseMessage>> fetch, Action<string> log, Action<string, double> status, TimeSpan? retryDelay = null, TimeSpan? stallTimeout = null)
+    { this.fetch = fetch; this.log = log; this.status = status; this.retryDelay = retryDelay ?? TimeSpan.FromSeconds(2); this.stallTimeout = stallTimeout; }
 
     public int Downloaded { get; private set; }
     public int Linked { get; private set; }
@@ -132,7 +133,7 @@ public sealed class GameFiles
                 await using var input = await response.Content.ReadAsStreamAsync(token);
                 await using var output = File.Create(temporary);
                 var buffer = new byte[256 * 1024]; int length;
-                while ((length = await input.ReadAsync(buffer, token)) > 0)
+                while ((length = await input.ReadOrStallAsync(buffer, token, stallTimeout)) > 0)
                 {
                     hash.AppendData(buffer, 0, length);
                     await output.WriteAsync(buffer.AsMemory(0, length), token);

@@ -75,9 +75,28 @@ internal static class GameFilesChecks
             var retried = new GameFiles(Flaky, _ => { }, (_, _) => { }, TimeSpan.Zero);
             await retried.SyncAsync(fourth, "v4", new JsonArray(Entry("data/same.NOS", same)), [], "", CancellationToken.None);
             Check(flaky == 3 && retried.Downloaded == 1 && File.ReadAllBytes(Path.Combine(fourth, "data/same.NOS")).SequenceEqual(same), "A failed download was not retried.");
-            Console.WriteLine("PASS: patches link unchanged game files, download only changed ones in parallel, retry failed downloads and reject corrupted or tampered files.");
+
+            // A server that stops sending in the middle of a file is given up on, and the file is fetched again.
+            var stalls = 0;
+            Task<HttpResponseMessage> Stalling(JsonNode entry, CancellationToken token) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = ++stalls == 1 ? new StreamContent(new StalledStream(same[..1])) : new ByteArrayContent(same) });
+            var fifth = Path.Combine(root, "v5", "client");
+            await new GameFiles(Stalling, _ => { }, (_, _) => { }, TimeSpan.Zero, TimeSpan.FromMilliseconds(200))
+                .SyncAsync(fifth, "v5", new JsonArray(Entry("data/same.NOS", same)), [], "", CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20));
+            Check(stalls == 2 && File.ReadAllBytes(Path.Combine(fifth, "data/same.NOS")).SequenceEqual(same), "A stalled download was not given up on and retried.");
+            Console.WriteLine("PASS: patches link unchanged game files, download only changed ones in parallel, retry failed and stalled downloads and reject corrupted or tampered files.");
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    /// <summary>Gives its bytes, then never answers another read until that read is cancelled.</summary>
+    private sealed class StalledStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            if (Position == Length) await Task.Delay(Timeout.Infinite, token);
+            return await base.ReadAsync(buffer, token);
+        }
     }
 
     private static void Check(bool condition, string error) { if (!condition) throw new Exception(error); }

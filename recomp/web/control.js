@@ -825,8 +825,9 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     call(u32(target + ITEM_SLOT.onDrop), w, from);
     const box = obj('saleAmountBox');
     if (box && u8(box + CONTROL.visible) && u32(box + AMOUNT_BOX.okSelf) === w) {
-      call(setText, need(ptr(box + AMOUNT_BOX.edit), 'the sale amount box has no amount field'), wideText(String(amount)));
-      call(u32(box + AMOUNT_BOX.ok), w, box);
+      const edit = need(ptr(box + AMOUNT_BOX.edit), 'the sale amount box has no amount field');
+      call(setText, edit, wideText(String(amount)));
+      pressBoxOk(box, edit);
     } else if (amount > 1) throw new Error(`${str(ptr(def + 0x38))} is not a stack: no amount box opened, so only 1 can be listed`);
     call(setText, need(ptr(w + u32(register + 0x8c)), 'the List tab has no price field'), wideText(String(price)));
     press(w, register, 5, 'List');
@@ -959,7 +960,8 @@ self.controlBuf = new SharedArrayBuffer(CONTROL_BYTES);
     const pick = need(entries.find((e) => e.slot === slot),
       `the shop sells nothing in slot ${slot}; it has ${entries.map((e) => `${e.slot} ${e.name}`).join(', ') || 'nothing'}`);
     clickEntry('items', w, pick, (e) => e.slot === slot);
-    const box = need(obj('amountBox'), 'the amount box did not open');
+    const box = obj('amountBox');
+    if (!box || !u8(box + CONTROL.visible)) throw new Error('the amount box did not open');
     const edit = need(ptr(box + AMOUNT_BOX.edit), 'the amount box has no amount field');
     call(need(resolve().setEditText, 'edit field code not found in this build'), edit, wideText(String(amount)));
     // The amount box buys whatever the clicked slot shows when OK is pressed, so the list stays scrolled until then.
