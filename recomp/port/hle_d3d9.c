@@ -42,6 +42,7 @@ static void m_release(CPU* c) { uint32_t r = M32(THIS + 4); RET(r ? --M32(THIS +
 static void addref(uint32_t o) { if (o) M32(o + 4)++; }
 static void res_release(CPU* c);
 static void reap(CPU* c);
+static void drop(uint32_t o);
 
 static uint32_t make_vtable(const char* iface, const Method* m, int n);
 static void mat_mul(uint32_t out, uint32_t a, uint32_t b);
@@ -284,7 +285,7 @@ static struct {
     int sw_vp, dialog_mode;
     uint32_t clip_status[2];
     uint32_t palette;
-    uint32_t cursor_surface, cursor_hx, cursor_hy, cursor_x, cursor_y;
+    uint32_t auto_depth, cursor_surface, cursor_hx, cursor_hy, cursor_x, cursor_y;
     int cursor_shown;
 } dev;
 /* Device state that state blocks capture alongside render.c's. */
@@ -307,7 +308,7 @@ static void present_parameters(uint32_t pp, uint32_t window) {
     memcpy(dev.pp, GPTR(pp), sizeof dev.pp);
     backbuffer = make_surface(w, h, M32(pp + 8), 0);
     M32(backbuffer + 48) = 1;   /* D3DUSAGE_RENDERTARGET */
-    dev.depth = M32(pp + 36) ? make_surface(w, h, M32(pp + 40), 0) : 0;
+    dev.depth = dev.auto_depth = M32(pp + 36) ? make_surface(w, h, M32(pp + 40), 0) : 0;
     if (dev.depth) M32(dev.depth + 48) = 2;   /* D3DUSAGE_DEPTHSTENCIL */
 }
 static void default_device_state(void) {
@@ -482,9 +483,8 @@ static void v_GetDepthStencilSurface(CPU* c) {
     RET(0);
 }
 static void v_GetViewport(CPU* c) {
-    uint32_t p = ARG(1);
-    M32(p) = 0; M32(p + 4) = 0; M32(p + 8) = M32(backbuffer + 12); M32(p + 12) = M32(backbuffer + 16);
-    MF32(p + 16) = 0.0f; MF32(p + 20) = 1.0f;
+    if (!ARG(1)) { RET(D3DERR_INVALIDCALL); return; }
+    r_get_viewport(ARG(1));
     RET(0);
 }
 static void v_BeginScene(CPU* c) {
@@ -625,7 +625,7 @@ static void t_UnlockRect(CPU* c) { RET(unlock_surface(level(THIS, ARG(1)))); }
 static void s_GetDesc(CPU* c) { fill_surface_desc(THIS, ARG(1)); RET(0); }
 static void s_LockRect(CPU* c) { RET(lock_surface(THIS, ARG(1), ARG(2), ARG(3))); }
 static void s_UnlockRect(CPU* c) { RET(unlock_surface(THIS)); }
-static void s_GetContainer(CPU* c) { M32(ARG(2)) = M32(THIS + 44); RET(M32(THIS + 44) ? 0 : 0x80004002u); }
+static void s_GetContainer(CPU* c) { M32(ARG(2)) = M32(THIS + 44); addref(M32(THIS + 44)); RET(M32(THIS + 44) ? 0 : 0x80004002u); }
 /* GetDC hands out a memory DC on a 32bpp copy of the surface (+60 holds it while out); ReleaseDC writes the copy
    back. Only the RGB formats D3D allows GDI on qualify. */
 static int gdi_format(uint32_t f) { return f >= 20 && f <= 25; }
@@ -949,6 +949,8 @@ static void v_EvictManagedResources(CPU* c) { RET(0); }
 static void v_Reset(CPU* c) {
     uint32_t pp = ARG(1);
     if (!pp) { RET(D3DERR_INVALIDCALL); return; }
+    drop(backbuffer);
+    drop(dev.auto_depth);
     present_parameters(pp, dev.focus);
     if (!backbuffer_format(M32(pp + 8)) || (M32(pp + 36) && !depth_format(M32(pp + 40)))) { RET(D3DERR_NOTAVAILABLE); return; }
     r_reset(backbuffer);
@@ -980,6 +982,7 @@ static void v_SetCursorProperties(CPU* c) {
     if (!is_surface(s) || M32(s + 20) != 21 || M32(s + 12) > 256 || M32(s + 16) > 256 ||
         ARG(1) >= M32(s + 12) || ARG(2) >= M32(s + 16)) { RET(D3DERR_INVALIDCALL); return; }
     addref(s);
+    drop(dev.cursor_surface);
     dev.cursor_surface = s;
     dev.cursor_hx = ARG(1);
     dev.cursor_hy = ARG(2);
@@ -1279,7 +1282,7 @@ static void sb_Release(CPU* c) {
 /* ---- freeing released resources ----
    Nothing was ever freed, so every map change leaked its textures until the heap ran out; guest_alloc then returned 0
    and every later object shared address 0, its methods overwritten by its neighbours'. A texture, vertex or index
-   buffer whose count reaches zero is freed at the next Present once nothing can still reach it: the device state, a
+   buffer, or a surface of its own, whose count reaches zero is freed at the next Present once nothing can still reach it: the device state, a
    state block, a level surface the client still holds, an open DC or a lock. */
 static uint32_t* retired;
 static uint32_t nretired, retired_cap;
@@ -1293,6 +1296,7 @@ static int reachable(uint32_t o) {
 
 static int in_use(uint32_t o) {
     if (M32(o + 4) || M32(o + 64) || reachable(o)) return 1;
+    if (M32(o + 8) == O_SURFACE) return M32(o + 60) || o == backbuffer || o == dev.depth || o == dev.cursor_surface;
     if (M32(o + 8) != O_TEXTURE) return 0;
     for (uint32_t n = 0, arr = M32(o + 40); n < M32(o + 24); n++) {
         uint32_t s = M32(arr + 4 * n);
@@ -1327,26 +1331,26 @@ static void reap(CPU* c) {
     }
 }
 
-/* Surfaces belong to their texture or the device and are freed with it. An object released to zero, taken again
-   (GetTexture) and released again is queued once. */
-static void res_release(CPU* c) {
-    uint32_t r = M32(THIS + 4), k = M32(THIS + 8);
-    if (!r) { RET(0); return; }
-    if (!--M32(THIS + 4) && (k == O_TEXTURE || k == O_VB || k == O_IB)) {
-        uint32_t i = 0;
-        while (i < nretired && retired[i] != THIS) i++;
-        if (i == nretired) {
-            if (nretired == retired_cap) {
-                uint32_t cap = retired_cap ? 2 * retired_cap : 1024, *grown = realloc(retired, cap * sizeof *retired);
-                if (!grown) { RET(0); return; }
-                retired = grown;
-                retired_cap = cap;
-            }
-            retired[nretired++] = THIS;
-        }
+/* Queues an object for reap() once its count is zero. One released to zero, taken again (GetTexture) and released again
+   is queued once. A texture's level surfaces are freed with it. */
+static void retire(uint32_t o) {
+    uint32_t k = M32(o + 8);
+    if (M32(o + 4) || !(k == O_TEXTURE || k == O_VB || k == O_IB || (k == O_SURFACE && !M32(o + 44)))) return;
+    for (uint32_t i = 0; i < nretired; i++) if (retired[i] == o) return;
+    if (nretired == retired_cap) {
+        uint32_t cap = retired_cap ? 2 * retired_cap : 1024, *grown = realloc(retired, cap * sizeof *retired);
+        if (!grown) return;
+        retired = grown;
+        retired_cap = cap;
     }
-    RET(r - 1);
+    retired[nretired++] = o;
 }
+static void drop(uint32_t o) {
+    if (!o || !M32(o + 4)) return;
+    M32(o + 4)--;
+    retire(o);
+}
+static void res_release(CPU* c) { drop(THIS); RET(M32(THIS + 4)); }
 
 /* ---- queries: D3DQUERYTYPE_EVENT, signalled once the commands before it are submitted ---- */
 

@@ -80,13 +80,11 @@ static void g_CreateDIBSection(CPU* c) {
     if (ARG(3)) M32(ARG(3)) = bmp_get(hbm)->bits;
     RET(hbm);
 }
+static uint32_t bitmap_bits(Bmp* b, uint32_t buffer, uint32_t n, int write);
 static void g_CreateBitmap(CPU* c) {
     uint32_t hbm = bmp_new((int32_t)ARG(0), (int32_t)ARG(1), ARG(3), 0);
     Bmp* b = bmp_get(hbm);
-    if (ARG(4)) {
-        uint32_t src_stride = ((ARG(0) * ARG(3) + 15) / 16) * 2, rows = ARG(1);
-        for (uint32_t y = 0; y < rows; y++) memcpy(GPTR(b->bits + y * b->stride), GPTR(ARG(4) + y * src_stride), src_stride < b->stride ? src_stride : b->stride);
-    }
+    if (ARG(4)) bitmap_bits(b, ARG(4), 0xffffffffu, 1);
     RET(hbm);
 }
 static void g_CreateCompatibleBitmap(CPU* c) { RET(bmp_new((int32_t)ARG(1), (int32_t)ARG(2), 32, 0)); }
